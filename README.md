@@ -1,0 +1,68 @@
+# Huawei QingYun L420 Linux drivers
+
+**Kirin 9006C · KLVV-W5821D · ARM64 · Linux 6.18.68**
+
+Out-of-tree drivers and kernel patches for the Huawei QingYun L420. Tested on one laptop with Ubuntu 26.04.1 LTS. [English quick start](docs/english.md) · [Hi1105 Wi-Fi / Bluetooth](drivers/wifi/README.md) · [Storage](docs/ufs.md)
+
+华为擎云 L420 的社区驱动移植。包含 Hi1105 双频 Wi-Fi、蓝牙、Mali-G78、PCIe、键盘热键、UFS 等驱动源码和 Linux 补丁。可从源码构建，当前为 **开发者预览**。
+
+> 已在一台 KLVV-W5821D 上从内置盘启动 GNOME 并完成指纹登录。完整实机环境还使用了目标机固件、板级校准、厂商服务和专用 initramfs。仓库只发布可复用的源码和工具，不能直接刷机。L460、其他 SKU 和不同容量的 UFS 尚未验证。
+
+## 快速开始
+
+在待检查的华为上运行以下命令。检查不需要 root，不加载驱动，也不修改分区。
+
+~~~sh
+git clone https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu.git
+cd huawei-qingyun-l420-ubuntu
+make probe
+~~~
+
+只要有一项 `STOP`，请保留原系统并核对型号、设备树和板号。五项 `OK` 只代表平台相符。下一步请看 [另一台机器的适配流程](docs/second-machine.md)。
+
+## 支持进度
+
+| 子系统 | 参考机验证结果 | 源码和边界 |
+| --- | --- | --- |
+| 平台 | 8 核在线，GNOME Wayland 可登录 | [内核补丁](kernel)，SP805、IOMMU、SMMU、pstore |
+| Hi1105 Wi-Fi | NetworkManager 连接 2.4 / 5 GHz，测试过 WPA2-PSK | [FullMAC](drivers/wifi)，依赖板级配置、设备固件和本地生成的通用表 |
+| 蓝牙 | 扫描、配对、A2DP 播放 | [蓝牙](drivers/bluetooth)，和 Wi-Fi 共用电源与总线 |
+| 有线 | 板载千兆网口与 SSH | [PCIe RC0](drivers/ether)，配合 r8169 |
+| 图形 | 内屏、亮度、Mali-G78 桌面渲染 | [G3D](drivers/g3d)、[Panfrost 补丁](kernel/0002-panfrost-g78.patch)，需适配用户态 |
+| 输入 | 键盘、触摸板、手势、Fn 图标层 | [I²C HID](drivers/input)、[热键](drivers/hotkeys)，F3 由键盘控制 |
+| 电源 | 电池、充放电状态 | [EC 和背光](drivers/display)，休眠和长期续航待测 |
+| 指纹 | 原厂录入记录可用于登录和锁屏解锁 | [硬件传输层](drivers/fingerprint)，需匹配的 TEE、HAL 和桌面认证服务 |
+| 音频和摄像头 | 参考机上验证过扬声器、麦克风和摄像头 | [音频时钟和供电](drivers/audio)，未发布完整音频栈 |
+| UFS | 独立 ext4 根分区冷启动、写入和回读 | [单独构建](docs/ufs.md)，需本机配置 |
+| V600 | 未完成视频硬件解码 | GPU 合成成功不能证明 4K 视频硬解 |
+
+## 构建
+
+Ubuntu x86_64 主机交叉编译示例。需要 Python 3.9+、GCC、Kbuild 工具和与补丁匹配的 [Linux 6.18.68 源码包](https://www.kernel.org/)。在干净目录构建，保留较多磁盘空间给含调试信息的中间文件。
+
+~~~sh
+sudo apt install build-essential gcc-aarch64-linux-gnu bc bison flex \
+    libelf-dev libssl-dev python3 xz-utils patch kmod rsync
+make test
+make kernel TARBALL="$HOME/Downloads/linux-6.18.68.tar.xz" JOBS=8
+make JOBS=8
+~~~
+
+`make kernel` 核对源包摘要，解压至 `build/linux`，应用两组补丁，编译 ARM64 Image 和内核模块。输出在 `build/out`。`make` 编译 `drivers/` 下的外置模块。在 ARM64 本机上自动选择本地编译器。已构建相同内核时也可直接指定构建输出目录。
+
+~~~sh
+make KDIR=/path/to/patched-kernel-output
+find drivers -name '*.ko' -print
+make clean KDIR=/path/to/patched-kernel-output
+~~~
+
+仅有发行版内核头文件不足以构建这些模块。`make clean` 清除外置模块构建产物。仓库没有全局 `make install` 或自动加载步骤。平台使用特定的总线接管顺序，不能将编译出的全部模块直接插入当前内核。UFS 默认排除。
+
+## 诊断与反馈
+
+- `make test` 在构建机运行机型检查、GPT 模拟测试和 Wi-Fi、PCIe、热键的主机端测试，无需访问设备。
+- `tools/status` 在目标机汇总可识别模块和错误计数。`absent` 只表示该模块当前未加载。
+- `tools/check-firmware /vendor` 在本地比对六个通用固件和配置文件。它不会导出 MAC 或射频校准值。
+- [实测范围和已知限制](docs/validation.md) · [问题反馈](CONTRIBUTING.md) · [来源和许可证](NOTICE.md)
+
+非华为官方项目。提交问题时请勿附带原始磁盘、设备树、账户、密钥、Wi-Fi 配置或生物识别信息。

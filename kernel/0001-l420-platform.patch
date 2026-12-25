@@ -1,0 +1,1037 @@
+--- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
++++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
+@@ -33,6 +33,97 @@
+ #include "arm-smmu-v3.h"
+ #include "../../dma-iommu.h"
+ 
++/* SPDX-License-Identifier: GPL-2.0-only */
++#include "../../klvv-rc1.h"
++bool kl_rc0_enabled __ro_after_init;
++static int __init kl_rc0_enable(char *arg)
++{
++ return kstrtobool(arg,&kl_rc0_enabled);
++}
++early_param("l420.rc0",kl_rc0_enable);
++bool kl_rc1_enabled __ro_after_init;
++static int __init kl_rc1_enable(char *arg)
++{
++ return kstrtobool(arg,&kl_rc1_enabled);
++}
++early_param("l420.rc1",kl_rc1_enable);
++/*
++ * QEMU virt fixture and opt-in KLVV RC1. Firmware gives the
++ * ECAM platform master one stream. PCI children inherit the same strict
++ * domain, never program a second STE or take ownership of the host CD.
++ * PCI host removal synchronously removes its children before the parent.
++ */
++static bool kl_fixture(void)
++{
++	return of_machine_is_compatible("linux,dummy-virt") &&
++		of_property_present(of_root, "l420,shared-fixture");
++}
++
++static int kl_alias_probe(struct arm_smmu_master *m)
++{
++	struct device *dev = m->dev, *host;
++	struct iommu_fwspec *spec = dev_iommu_fwspec_get(dev), *owner;
++	struct iommu_domain *domain;
++	struct pci_host_bridge *bridge;
++	struct pci_dev *p, *rp;
++	u32 sid;
++
++	bool native=kl_tcu(m->smmu->dev->of_node);
++	bool ethernet=kl_tcu3(m->smmu->dev->of_node);
++
++	if (!native && !kl_fixture()) return 0;
++	if (!dev_is_pci(dev)) {
++		if (native && (!kl_host(dev->of_node) || !spec ||
++		    kl_rc0(dev->of_node)!=ethernet || spec->num_ids!=1 || spec->ids[0]!=(ethernet?14:15) || m->smmu->ssid_bits<6))
++			return -EXDEV;
++		return 0;
++	}
++	p = to_pci_dev(dev);
++	bridge = pci_find_host_bridge(p->bus);
++	if (!bridge || !bridge->dev.parent)
++		return -EINVAL;
++	host = bridge->dev.parent;
++	if (native) {
++		if (!kl_host(host->of_node) || kl_rc0(host->of_node)!=ethernet || pci_domain_nr(p->bus)!=(ethernet?0:1))
++			return -EXDEV;
++		sid=ethernet?14:15;
++	} else if (!of_device_is_compatible(host->of_node, "pci-host-ecam-generic") ||
++	    of_property_read_u32(host->of_node, "l420,shared-sid", &sid) ||
++	    (sid != 15 && sid != 256) || pci_domain_nr(p->bus)) return -EINVAL;
++	if (pci_find_ext_capability(p, PCI_EXT_CAP_ID_ATS) ||
++	    pci_find_ext_capability(p, PCI_EXT_CAP_ID_PASID) ||
++	    pci_find_ext_capability(p, PCI_EXT_CAP_ID_PRI))
++		return -EINVAL;
++	if (pci_is_root_bus(p->bus)) {
++		rp = p;
++	} else {
++		if (p->bus->number != 1 || p->devfn || (ethernet ? (p->vendor!=0x10ec || p->device!=0x8168 || p->class!=0x020000) :
++		    native ? (p->vendor!=0x19e5 || p->device!=0x1105 || p->revision!=2) :
++		    (p->vendor!=0x1af4 || p->device!=0x1042)))
++			return -EINVAL;
++		rp = pci_upstream_bridge(p);
++		if (!rp || !rp->dev.iommu_group ||
++		    rp->dev.iommu_group != host->iommu_group)
++			return -EXDEV;
++	}
++	if (!pci_is_root_bus(rp->bus) || rp->bus->number || rp->devfn != (native ? 0 : 8) ||
++	    (native && (rp->vendor!=0x19e5 || rp->device!=0x36a0 || rp->revision!=1)) ||
++	    pci_pcie_type(rp) != PCI_EXP_TYPE_ROOT_PORT)
++		return -EXDEV;
++	owner = dev_iommu_fwspec_get(host);
++	domain = iommu_get_domain_for_dev(host);
++	if (!owner || !domain || domain->type != IOMMU_DOMAIN_DMA ||
++	    !device_iommu_mapped(host) || !spec || spec->num_ids != 1 ||
++	    owner->num_ids != 1 || spec->ids[0] != sid || owner->ids[0] != sid ||
++	    owner->iommu_fwnode != spec->iommu_fwnode || dev->iommu->require_direct) {
++		dev_err(dev, "KL-SID refused inconsistent host or stream\n");
++		return -EXDEV;
++	}
++	m->kl_owner = get_device(host);
++	dev_info(dev, "KL-SID alias sid=%u owner=%s\n", sid, dev_name(host));
++	return 1;
++}
++
+ static bool disable_msipolling;
+ module_param(disable_msipolling, bool, 0444);
+ MODULE_PARM_DESC(disable_msipolling,
+@@ -2165,6 +2256,8 @@
+ 
+ static irqreturn_t arm_smmu_combined_irq_handler(int irq, void *dev)
+ {
++	struct arm_smmu_device *s = dev;
++	if (s->kl_top) writel(0x27,s->kl_top+0x7c);
+ 	arm_smmu_gerror_handler(irq, dev);
+ 	return IRQ_WAKE_THREAD;
+ }
+@@ -3076,6 +3169,102 @@
+ 	master->ats_enabled = state->ats_enabled;
+ }
+ 
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Called under group attachment serialization for a marked QEMU guest.
++ * Check the installed STE and every allocated CD. Never expose pointers. */
++static int kl_check_table(struct arm_smmu_master *m, struct arm_smmu_ste *ste,
++			  unsigned int bits, unsigned int dss)
++{
++	struct arm_smmu_cd *cd;
++	u32 i;
++	u64 a, b;
++
++	a = le64_to_cpu(READ_ONCE(ste->data[0]));
++	b = le64_to_cpu(READ_ONCE(ste->data[1]));
++	if (!(a & STRTAB_STE_0_V) ||
++	    FIELD_GET(STRTAB_STE_0_CFG, a) != STRTAB_STE_0_CFG_S1_TRANS ||
++	    FIELD_GET(STRTAB_STE_0_S1CDMAX, a) != bits ||
++	    FIELD_GET(STRTAB_STE_0_S1FMT, a) != STRTAB_STE_0_S1FMT_LINEAR ||
++	    (a & STRTAB_STE_0_S1CTXPTR_MASK) != m->cd_table.cdtab_dma ||
++	    FIELD_GET(STRTAB_STE_1_S1DSS, b) != dss ||
++	    (b & STRTAB_STE_1_EATS) || m->cd_table.s1cdmax != bits ||
++	    m->cd_table.linear.num_ents != (1U << bits))
++		return -EXDEV;
++	for (i = 0; i < (1U << bits); i++) {
++		cd = arm_smmu_get_cd_ptr(m, i);
++		if (!cd || !!(le64_to_cpu(READ_ONCE(cd->data[0])) & CTXDESC_CD_0_V) != !i)
++			return -EXDEV;
++	}
++	return 0;
++}
++
++/* Huawei sets SSID-valid with SSID 0. Its reference driver uses S1CDMAX
++ * 6 with S1DSS 0. The emulator does not implement SSIDs. Construct the
++ * alternate format in ordinary guest RAM; never install it in the SMMU. */
++static int kl_model_cd(struct arm_smmu_master *host)
++{
++	struct arm_smmu_master m = { .smmu = host->smmu };
++	struct arm_smmu_ste image;
++	struct arm_smmu_cd *table;
++	int ret = -EINVAL;
++
++	table = kcalloc(64, sizeof(*table), GFP_KERNEL);
++	if (!table)
++		return -ENOMEM;
++	m.cd_table.s1fmt = STRTAB_STE_0_S1FMT_LINEAR;
++	m.cd_table.s1cdmax = 6;
++	m.cd_table.linear.num_ents = 64;
++	m.cd_table.linear.table = table;
++	m.cd_table.cdtab_dma = 0x80000000;
++	table[0] = *arm_smmu_get_cd_ptr(host, 0);
++	arm_smmu_make_cdtable_ste(&image, &m, false, STRTAB_STE_1_S1DSS_TERMINATE);
++	if (kl_check_table(&m, &image, 6, 0))
++		goto out;
++	table[63] = table[0];
++	if (!kl_check_table(&m, &image, 6, 0))
++		goto out;
++	memset(&table[63], 0, sizeof(*table));
++	table[0].data[0] ^= cpu_to_le64(CTXDESC_CD_0_V);
++	if (!kl_check_table(&m, &image, 6, 0))
++		goto out;
++	table[0].data[0] ^= cpu_to_le64(CTXDESC_CD_0_V);
++	if (!kl_check_table(&m, &image, 5, 0))
++		goto out;
++	image.data[1] |= cpu_to_le64(STRTAB_STE_1_S1DSS_BYPASS);
++	if (!kl_check_table(&m, &image, 6, 0))
++		goto out;
++	arm_smmu_make_cdtable_ste(&image, &m, true, STRTAB_STE_1_S1DSS_TERMINATE);
++	if (!kl_check_table(&m, &image, 6, 0))
++		goto out;
++	dev_info(host->dev, "KL-SID model 64 CD, SSID0 only, 5 rejects, RAM only\n");
++	ret = 0;
++out:
++	kfree(table);
++	return ret;
++}
++
++static int kl_owner_cd(struct device *owner)
++{
++	struct arm_smmu_master *m = dev_iommu_priv_get(owner);
++	struct iommu_fwspec *f = dev_iommu_fwspec_get(owner);
++	struct arm_smmu_ste *ste;
++	u32 sid, bits;
++
++	if (!m || m->kl_owner || !f || f->num_ids != 1 ||
++	    !arm_smmu_cdtab_allocated(&m->cd_table))
++		return -ENODEV;
++	sid = f->ids[0];
++	bits = min_t(u32, m->smmu->ssid_bits, 6);
++	ste = arm_smmu_get_step_for_sid(m->smmu, sid);
++	if (kl_host(owner->of_node))
++		return bits==6 && sid==(kl_rc0(owner->of_node)?14:15) ? kl_check_table(m,ste,6,0) : -EXDEV;
++	if (kl_check_table(m, ste, bits, STRTAB_STE_1_S1DSS_SSID0) || kl_model_cd(m))
++		return -EXDEV;
++	dev_info(owner, "KL-SID S1 sid=%u ssid_hw=%u cdmax=%u only CD0 valid\n",
++		 sid, m->smmu->ssid_bits, bits);
++	return 0;
++}
++
+ static int arm_smmu_attach_dev(struct iommu_domain *domain, struct device *dev,
+ 			       struct iommu_domain *old_domain)
+ {
+@@ -3095,6 +3284,14 @@
+ 		return -ENOENT;
+ 
+ 	state.master = master = dev_iommu_priv_get(dev);
++	if (master->kl_owner) {
++		if (domain->type != IOMMU_DOMAIN_DMA ||
++		    dev->iommu_group != master->kl_owner->iommu_group ||
++		    domain != iommu_get_dma_domain(master->kl_owner) ||
++		    kl_owner_cd(master->kl_owner))
++			return -EXDEV;
++		return 0;
++	}
+ 	smmu = master->smmu;
+ 
+ 	if (smmu_domain->smmu != smmu)
+@@ -3129,7 +3326,7 @@
+ 		arm_smmu_write_cd_entry(master, IOMMU_NO_PASID, cdptr,
+ 					&target_cd);
+ 		arm_smmu_make_cdtable_ste(&target, master, state.ats_enabled,
+-					  STRTAB_STE_1_S1DSS_SSID0);
++					  kl_host(dev->of_node) ? STRTAB_STE_1_S1DSS_TERMINATE : STRTAB_STE_1_S1DSS_SSID0);
+ 		arm_smmu_install_ste_for_dev(master, &target);
+ 		break;
+ 	}
+@@ -3331,6 +3528,9 @@
+ 	struct arm_smmu_ste ste;
+ 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
+ 
++	if (master->kl_owner || kl_host(dev->of_node) || (kl_fixture() &&
++	    of_property_present(dev->of_node, "l420,shared-sid")))
++		return -EPERM;
+ 	arm_smmu_master_clear_vmaster(master);
+ 	arm_smmu_make_bypass_ste(master->smmu, &ste);
+ 	arm_smmu_attach_dev_ste(domain, old_domain, dev, &ste,
+@@ -3354,6 +3554,8 @@
+ 	struct arm_smmu_ste ste;
+ 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
+ 
++	if (master->kl_owner)
++		return 0; /* group owner installs the abort STE */
+ 	arm_smmu_master_clear_vmaster(master);
+ 	arm_smmu_make_abort_ste(&ste);
+ 	arm_smmu_attach_dev_ste(domain, old_domain, dev, &ste,
+@@ -3427,6 +3629,11 @@
+ 	ret = arm_smmu_domain_finalise(smmu_domain, smmu, flags);
+ 	if (ret)
+ 		goto err_free;
++	if (kl_host(dev->of_node) || (kl_fixture() && of_property_present(dev->of_node, "l420,shared-sid"))) {
++		smmu_domain->domain.geometry.aperture_start = 0x40000000;
++		smmu_domain->domain.geometry.aperture_end = 0xbfffffff;
++		smmu_domain->domain.geometry.force_aperture = true;
++	}
+ 	return &smmu_domain->domain;
+ 
+ err_free:
+@@ -3539,6 +3746,12 @@
+ 		RB_CLEAR_NODE(&master->streams[i].node);
+ 
+ 	mutex_lock(&smmu->streams_mutex);
++	if (smmu->kl_stopping) {
++		mutex_unlock(&smmu->streams_mutex);
++		kfree(master->streams);
++		master->streams = NULL;
++		return -ESHUTDOWN;
++	}
+ 	for (i = 0; i < fwspec->num_ids; i++) {
+ 		struct arm_smmu_stream *new_stream = &master->streams[i];
+ 		struct rb_node *existing;
+@@ -3623,11 +3836,18 @@
+ 	master->smmu = smmu;
+ 	dev_iommu_priv_set(dev, master);
+ 
++	ret = kl_alias_probe(master);
++	if (ret < 0)
++		goto err_free_master;
++	if (ret > 0)
++		return &smmu->iommu;
++
+ 	ret = arm_smmu_insert_master(smmu, master);
+ 	if (ret)
+ 		goto err_free_master;
+ 
+ 	device_property_read_u32(dev, "pasid-num-bits", &master->ssid_bits);
++	if (kl_host(dev->of_node)) master->ssid_bits=6;
+ 	master->ssid_bits = min(smmu->ssid_bits, master->ssid_bits);
+ 
+ 	/*
+@@ -3668,6 +3888,12 @@
+ 	struct iommu_domain *old_domain = iommu_get_domain_for_dev(dev);
+ 
+ 	WARN_ON(master->iopf_refcount);
++	if (master->kl_owner) {
++		dev_info(dev, "KL-SID alias removed, host retains STE\n");
++		put_device(master->kl_owner);
++		kfree(master);
++		return;
++	}
+ 
+ 	/* Put the STE back to what arm_smmu_init_strtab() sets */
+ 	if (dev->iommu->require_direct)
+@@ -3707,8 +3933,14 @@
+ 
+ static struct iommu_group *arm_smmu_device_group(struct device *dev)
+ {
++	struct arm_smmu_master *m = dev_iommu_priv_get(dev);
+ 	struct iommu_group *group;
+ 
++	if (m->kl_owner) {
++		group = iommu_group_get(m->kl_owner);
++		return group ?: ERR_PTR(-ENODEV);
++	}
++
+ 	/*
+ 	 * We don't support devices sharing stream IDs other than PCI RID
+ 	 * aliases, since the necessary ID-to-device lookup becomes rather
+@@ -3725,6 +3957,13 @@
+ static int arm_smmu_of_xlate(struct device *dev,
+ 			     const struct of_phandle_args *args)
+ {
++	if (kl_tcu(args->np) && (args->args_count!=2 || args->args[0]!=(kl_tcu3(args->np)?14:15) ||
++	    args->args[1] || (!dev_is_pci(dev) && (!kl_host(dev->of_node) || kl_rc0(dev->of_node)!=kl_tcu3(args->np)))))
++		return -EXDEV;
++	if (kl_fixture() && of_property_present(args->np, "l420,vm-tcu") &&
++	    (args->args_count != 2 || args->args[1] ||
++	     (args->args[0] != 15 && args->args[0] != 256)))
++		return -EINVAL;
+ 	return iommu_fwspec_add_ids(dev, args->args, 1);
+ }
+ 
+@@ -4159,6 +4398,7 @@
+ 	}
+ 
+ 	irq = smmu->combined_irq;
++	if (smmu->kl_top && irq<=0) return -ENXIO;
+ 	if (irq) {
+ 		/*
+ 		 * Cavium ThunderX2 implementation doesn't support unique irq
+@@ -4169,6 +4409,7 @@
+ 					arm_smmu_combined_irq_thread,
+ 					IRQF_ONESHOT,
+ 					"arm-smmu-v3-combined-irq", smmu);
++		if (ret<0 && smmu->kl_top) return ret;
+ 		if (ret < 0)
+ 			dev_warn(smmu->dev, "failed to enable combined irq\n");
+ 	} else
+@@ -4180,6 +4421,11 @@
+ 	/* Enable interrupt generation on the SMMU */
+ 	ret = arm_smmu_write_reg_sync(smmu, irqen_flags,
+ 				      ARM_SMMU_IRQ_CTRL, ARM_SMMU_IRQ_CTRLACK);
++	if (smmu->kl_top) {
++		if (ret) return ret;
++		writel(~0U,smmu->kl_top+0x7c);
++		writel(0x38,smmu->kl_top+0x70);
++	}
+ 	if (ret)
+ 		dev_warn(smmu->dev, "failed to enable irqs\n");
+ 
+@@ -4201,6 +4447,7 @@
+ {
+ 	struct arm_smmu_device *smmu = data;
+ 
++	if (smmu->kl_top) writel(~0U,smmu->kl_top+0x70);
+ 	if (smmu->impl_ops && smmu->impl_ops->device_disable)
+ 		smmu->impl_ops->device_disable(smmu);
+ 	arm_smmu_device_disable(smmu);
+@@ -4749,7 +4996,8 @@
+ 
+ 	if (of_property_read_u32(dev->of_node, "#iommu-cells", &cells))
+ 		dev_err(dev, "missing #iommu-cells property\n");
+-	else if (cells != 1)
++	else if (!kl_tcu(dev->of_node) && cells != 1 && !(cells == 2 && kl_fixture() &&
++		 of_property_present(dev->of_node, "l420,vm-tcu")))
+ 		dev_err(dev, "invalid #iommu-cells value (%d)\n", cells);
+ 	else
+ 		ret = 0;
+@@ -4910,6 +5158,15 @@
+ 		smmu->page1 = smmu->base;
+ 	}
+ 
++	if (kl_tcu(dev->of_node)) {
++		void __iomem *b = smmu->base;
++		smmu->kl_top = devm_ioremap(dev,ioaddr+0x30000,0x100);
++		if (!smmu->kl_top) return -ENOMEM;
++		if ((readl(smmu->kl_top+4)&0x11)!=0x11 || readl(b)!=0x080e7e0f ||
++		    readl(b+4)!=0x0e730518 || readl(b+0x14)!=0x00100072 ||
++		    readl(b+ARM_SMMU_CR0) || readl(b+ARM_SMMU_CR0ACK))
++			return -ENODEV;
++	}
+ 	/* Interrupt lines */
+ 
+ 	irq = platform_get_irq_byname_optional(pdev, "combined");
+@@ -4942,11 +5199,12 @@
+ 	platform_set_drvdata(pdev, smmu);
+ 
+ 	/* Check for RMRs and install bypass STEs if any */
+-	arm_smmu_rmr_install_bypass_ste(smmu);
++	if (!smmu->kl_top) arm_smmu_rmr_install_bypass_ste(smmu);
+ 
+ 	/* Reset the device */
+ 	ret = arm_smmu_device_reset(smmu);
+ 	if (ret) {
++		if (smmu->kl_top) writel(~0U,smmu->kl_top+0x70);
+ 		arm_smmu_device_disable(smmu);
+ 		return ret;
+ 	}
+@@ -4987,6 +5245,230 @@
+ 	arm_smmu_disable_action(smmu);
+ }
+ 
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* The board provider owns clocks, isolation, secure firmware grant and
++ * exclusion until shutdown. No DT match or module autoload on cold silicon. */
++static DEFINE_MUTEX(kl_tcu_mutex);
++static struct platform_device *kl_target;
++static struct module *kl_provider;
++static int kl_tcu_probe(struct platform_device *pdev)
++{
++ if (pdev!=READ_ONCE(kl_target) || !kl_tcu4(pdev->dev.of_node))
++  return -ENODEV;
++ return arm_smmu_device_probe(pdev);
++}
++static const struct of_device_id kl_tcu_ids[]={{.compatible="mm,smmu-v3"},{}};
++static struct platform_driver kl_tcu_driver={
++ .driver={.name="klvv-tcu4",.of_match_table=kl_tcu_ids,.suppress_bind_attrs=true,
++          .probe_type=PROBE_FORCE_SYNCHRONOUS},
++ .probe=kl_tcu_probe,.remove=arm_smmu_device_remove,.shutdown=arm_smmu_device_shutdown,
++};
++int klvv_tcu4_start(struct platform_device *pdev, struct module *owner,
++                    int (*ready)(struct platform_device *));
++int klvv_tcu4_start(struct platform_device *pdev, struct module *owner,
++                    int (*ready)(struct platform_device *))
++{
++ int rc;
++ if (!pdev || !kl_tcu4(pdev->dev.of_node) || !owner || !ready)
++  return -ENODEV;
++ guard(mutex)(&kl_tcu_mutex);
++ if (kl_target || pdev->dev.driver || !try_module_get(owner)) return -EBUSY;
++ rc=ready(pdev);
++ if (rc) goto put;
++ get_device(&pdev->dev);
++ WRITE_ONCE(kl_target,pdev);
++ rc=platform_driver_register(&kl_tcu_driver);
++ if (!rc) {
++  if (pdev->dev.driver==&kl_tcu_driver.driver && device_is_bound(&pdev->dev)) {
++   kl_provider = owner;
++   return 0;
++  }
++  platform_driver_unregister(&kl_tcu_driver);
++  rc=-ENODEV;
++ }
++ WRITE_ONCE(kl_target,NULL);
++ put_device(&pdev->dev);
++put:
++ module_put(owner);
++ return rc;
++}
++EXPORT_SYMBOL_GPL(klvv_tcu4_start);
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Paired with klvv_tcu4_start. Cold removal only. Board owner serializes
++ * its users, unpublishes Kport and removes both PCI children and the host
++ * master first. A failed stop retains the clock/power provider. */
++int klvv_tcu4_stop(struct platform_device *pdev, struct module *owner,
++                   int (*isolated)(struct platform_device *));
++int klvv_tcu4_stop(struct platform_device *pdev, struct module *owner,
++                   int (*isolated)(struct platform_device *))
++{
++ struct arm_smmu_device *s;
++ int rc;
++ if (!pdev || !owner || !isolated || !kl_tcu4(pdev->dev.of_node))
++  return -ENODEV;
++ guard(mutex)(&kl_tcu_mutex);
++ if (kl_target != pdev || owner != kl_provider)
++  return -EPERM;
++ if (pdev->dev.driver != &kl_tcu_driver.driver || !device_is_bound(&pdev->dev))
++  return -ENODEV;
++ s = platform_get_drvdata(pdev);
++ if (!s || !s->kl_top || !s->combined_irq)
++  return -ENODEV;
++ /* The board checks power, BME off, link down, TBU disconnect ACK and
++  * all outbound windows closed, without touching the SMMU queues. */
++ rc = isolated(pdev);
++ if (rc)
++  return rc;
++ mutex_lock(&s->streams_mutex);
++ if (!RB_EMPTY_ROOT(&s->streams)) {
++  mutex_unlock(&s->streams_mutex);
++  return -EBUSY;
++ }
++ s->kl_stopping = true;
++ mutex_unlock(&s->streams_mutex);
++ /* Once stopping, no new stream even on timeout. Caller may retry stop. */
++ rc = arm_smmu_update_gbpa(s, GBPA_ABORT, 0);
++ if (rc || !(readl(s->base + ARM_SMMU_GBPA) & GBPA_ABORT))
++  return rc ?: -EIO;
++ writel(~0U,s->kl_top+0x70);
++ rc = arm_smmu_write_reg_sync(s, 0, ARM_SMMU_IRQ_CTRL, ARM_SMMU_IRQ_CTRLACK);
++ if (rc)
++  return rc;
++ synchronize_irq(s->combined_irq);
++ rc = arm_smmu_device_disable(s);
++ if (rc || readl(s->base + ARM_SMMU_CR0ACK))
++  return rc ?: -EBUSY;
++ platform_driver_unregister(&kl_tcu_driver);
++ platform_set_drvdata(pdev,NULL);
++ WRITE_ONCE(kl_target,NULL);
++ kl_provider = NULL;
++ put_device(&pdev->dev);
++ module_put(owner);
++ return 0;
++}
++EXPORT_SYMBOL_GPL(klvv_tcu4_stop);
++
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* The board provider owns clocks, isolation, secure firmware grant and
++ * exclusion until shutdown. No DT match or module autoload on cold silicon. */
++static DEFINE_MUTEX(kl_tcu_mutex_eth);
++static struct platform_device *kl_target_eth;
++static struct module *kl_provider_eth;
++static int kl_tcu_probe_eth(struct platform_device *pdev)
++{
++ if (pdev!=READ_ONCE(kl_target_eth) || !kl_tcu3(pdev->dev.of_node))
++  return -ENODEV;
++ return arm_smmu_device_probe(pdev);
++}
++static const struct of_device_id kl_tcu_ids_eth[]={{.compatible="mm,smmu-v3"},{}};
++static struct platform_driver kl_tcu_driver_eth={
++ .driver={.name="klvv-tcu3",.of_match_table=kl_tcu_ids_eth,.suppress_bind_attrs=true,
++          .probe_type=PROBE_FORCE_SYNCHRONOUS},
++ .probe=kl_tcu_probe_eth,.remove=arm_smmu_device_remove,.shutdown=arm_smmu_device_shutdown,
++};
++int klvv_tcu3_start(struct platform_device *pdev, struct module *owner,
++                    int (*ready)(struct platform_device *));
++int klvv_tcu3_start(struct platform_device *pdev, struct module *owner,
++                    int (*ready)(struct platform_device *))
++{
++ int rc;
++ if (!pdev || !kl_tcu3(pdev->dev.of_node) || !owner || !ready)
++  return -ENODEV;
++ guard(mutex)(&kl_tcu_mutex_eth);
++ if (kl_target_eth || pdev->dev.driver || !try_module_get(owner)) return -EBUSY;
++ rc=ready(pdev);
++ if (rc) goto put;
++ get_device(&pdev->dev);
++ WRITE_ONCE(kl_target_eth,pdev);
++ rc=platform_driver_register(&kl_tcu_driver_eth);
++ if (!rc) {
++  if (pdev->dev.driver==&kl_tcu_driver_eth.driver && device_is_bound(&pdev->dev)) {
++   kl_provider_eth = owner;
++   return 0;
++  }
++  platform_driver_unregister(&kl_tcu_driver_eth);
++  rc=-ENODEV;
++ }
++ WRITE_ONCE(kl_target_eth,NULL);
++ put_device(&pdev->dev);
++put:
++ module_put(owner);
++ return rc;
++}
++EXPORT_SYMBOL_GPL(klvv_tcu3_start);
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Paired with klvv_tcu3_start. Cold removal only. Board owner serializes
++ * its users, unpublishes Kport and removes both PCI children and the host
++ * master first. A failed stop retains the clock/power provider. */
++int klvv_tcu3_stop(struct platform_device *pdev, struct module *owner,
++                   int (*isolated)(struct platform_device *));
++int klvv_tcu3_stop(struct platform_device *pdev, struct module *owner,
++                   int (*isolated)(struct platform_device *))
++{
++ struct arm_smmu_device *s;
++ int rc;
++ if (!pdev || !owner || !isolated || !kl_tcu3(pdev->dev.of_node))
++  return -ENODEV;
++ guard(mutex)(&kl_tcu_mutex_eth);
++ if (kl_target_eth != pdev || owner != kl_provider_eth)
++  return -EPERM;
++ if (pdev->dev.driver != &kl_tcu_driver_eth.driver || !device_is_bound(&pdev->dev))
++  return -ENODEV;
++ s = platform_get_drvdata(pdev);
++ if (!s || !s->kl_top || !s->combined_irq)
++  return -ENODEV;
++ /* The board checks power, BME off, link down, TBU disconnect ACK and
++  * all outbound windows closed, without touching the SMMU queues. */
++ rc = isolated(pdev);
++ if (rc)
++  return rc;
++ mutex_lock(&s->streams_mutex);
++ if (!RB_EMPTY_ROOT(&s->streams)) {
++  mutex_unlock(&s->streams_mutex);
++  return -EBUSY;
++ }
++ s->kl_stopping = true;
++ mutex_unlock(&s->streams_mutex);
++ /* Once stopping, no new stream even on timeout. Caller may retry stop. */
++ rc = arm_smmu_update_gbpa(s, GBPA_ABORT, 0);
++ if (rc || !(readl(s->base + ARM_SMMU_GBPA) & GBPA_ABORT))
++  return rc ?: -EIO;
++ writel(~0U,s->kl_top+0x70);
++ rc = arm_smmu_write_reg_sync(s, 0, ARM_SMMU_IRQ_CTRL, ARM_SMMU_IRQ_CTRLACK);
++ if (rc)
++  return rc;
++ synchronize_irq(s->combined_irq);
++ rc = arm_smmu_device_disable(s);
++ if (rc || readl(s->base + ARM_SMMU_CR0ACK))
++  return rc ?: -EBUSY;
++ platform_driver_unregister(&kl_tcu_driver_eth);
++ platform_set_drvdata(pdev,NULL);
++ WRITE_ONCE(kl_target_eth,NULL);
++ kl_provider_eth = NULL;
++ put_device(&pdev->dev);
++ module_put(owner);
++ return 0;
++}
++EXPORT_SYMBOL_GPL(klvv_tcu3_stop);
++
++static int __init kl_tcu_audit(void)
++{
++ struct device_node *r,*t;
++ if (!kl_board()) return 0;
++ r=of_find_node_by_path("/pcie_kport_rc@0xefc00000");
++ t=of_find_node_by_path("/smmuv3_hsdt1");
++ pr_info("KL-RC21 host=%d tcu4=%d no automatic MMIO\n",kl_host(r),kl_tcu(t));
++ of_node_put(r);
++ of_node_put(t);
++ r=of_find_node_by_path("/pcie_kport_rc@0xec000000");
++ t=of_find_node_by_path("/smmuv3_hsdt0");
++ pr_info("KL-RC21 ethernet=%d tcu3=%d no automatic MMIO\n",kl_host(r),kl_tcu3(t));
++ of_node_put(r);
++ of_node_put(t);
++ return 0;
++}
++late_initcall(kl_tcu_audit);
++
+ static const struct of_device_id arm_smmu_of_match[] = {
+ 	{ .compatible = "arm,smmu-v3", },
+ 	{ },
+--- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.h
++++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.h
+@@ -739,6 +739,8 @@
+ 
+ /* An SMMUv3 instance */
+ struct arm_smmu_device {
++	void __iomem *kl_top;
++	bool kl_stopping; /* streams_mutex */
+ 	struct device			*dev;
+ 	struct device			*impl_dev;
+ 	const struct arm_smmu_impl_ops	*impl_ops;
+@@ -844,6 +846,7 @@
+ 
+ /* SMMU private data for each master */
+ struct arm_smmu_master {
++	struct device *kl_owner; /* fixed, parent-owned translation */
+ 	struct arm_smmu_device		*smmu;
+ 	struct device			*dev;
+ 	struct arm_smmu_stream		*streams;
+--- a/drivers/iommu/dma-iommu.c
++++ b/drivers/iommu/dma-iommu.c
+@@ -35,6 +35,7 @@
+ #include <trace/events/swiotlb.h>
+ 
+ #include "dma-iommu.h"
++#include "klvv-rc1.h"
+ #include "iommu-pages.h"
+ 
+ struct iommu_dma_msi_page {
+@@ -55,6 +56,7 @@
+ };
+ 
+ struct iommu_dma_cookie {
++	unsigned long kl_min_pages;
+ 	struct iova_domain iovad;
+ 	struct list_head msi_page_list;
+ 	/* Flush queue */
+@@ -697,6 +699,12 @@
+ 		return 0;
+ 	}
+ 
++	if ((kl_host(dev->of_node) || (of_machine_is_compatible("linux,dummy-virt") &&
++	    of_property_present(of_root, "l420,shared-fixture") &&
++	    of_property_present(dev->of_node, "l420,shared-sid"))) &&
++	    domain->geometry.aperture_start == 0x40000000 &&
++	    domain->geometry.aperture_end == 0xbfffffff)
++		cookie->kl_min_pages = 0x8000UL >> order;
+ 	init_iova_domain(iovad, 1UL << order, base_pfn);
+ 	ret = iova_domain_init_rcaches(iovad);
+ 	if (ret)
+@@ -759,7 +767,8 @@
+ 	}
+ 
+ 	shift = iova_shift(iovad);
+-	iova_len = size >> shift;
++	/* Reserve the alignment slack, never map it. */
++	iova_len = max(size >> shift, cookie->kl_min_pages);
+ 
+ 	dma_limit = min_not_zero(dma_limit, dev->bus_dma_limit);
+ 
+@@ -802,11 +811,11 @@
+ 		domain->msi_cookie->msi_iova -= size;
+ 	else if (gather && gather->queued)
+ 		queue_iova(domain->iova_cookie, iova_pfn(iovad, iova),
+-				size >> iova_shift(iovad),
++				max(size >> iova_shift(iovad), domain->iova_cookie->kl_min_pages),
+ 				&gather->freelist);
+ 	else
+ 		free_iova_fast(iovad, iova_pfn(iovad, iova),
+-				size >> iova_shift(iovad));
++				max(size >> iova_shift(iovad), domain->iova_cookie->kl_min_pages));
+ }
+ 
+ static void __iommu_dma_unmap(struct device *dev, dma_addr_t dma_addr,
+--- /dev/null
++++ b/drivers/iommu/klvv-rc1.h
+@@ -0,0 +1,66 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef KL_NATIVE
++#define KL_NATIVE
++#include <linux/dmi.h>
++#include <linux/of_address.h>
++#include <linux/pci.h>
++extern bool kl_rc1_enabled;
++static inline bool kl_board(void)
++{
++ u32 id;
++ return kl_rc1_enabled && of_machine_is_compatible("hisilicon,baltimore") &&
++  dmi_match(DMI_PRODUCT_NAME,"HUAWEI QingYun L420 KLVV-W5821D") &&
++  !of_property_read_u32(of_root,"board_id",&id) && id==0x233d93;
++}
++extern bool kl_rc0_enabled;
++static inline bool kl_tcu3(struct device_node *n)
++{
++ struct resource r;
++ u32 i[3],id,cells;
++ return n && kl_rc0_enabled && kl_board() && n->parent==of_root &&
++  !strcmp(of_node_full_name(n),"smmuv3_hsdt0") &&
++  of_device_is_available(n) && of_device_is_compatible(n,"mm,smmu-v3") &&
++  !of_property_read_u32(n,"smmuid",&id) && id==3 &&
++  !of_property_read_u32(n,"#iommu-cells",&cells) && cells==2 &&
++  !of_address_to_resource(n,0,&r) && r.start==0xf8100000 && resource_size(&r)==0x60000 &&
++  !of_property_read_u32_array(n,"interrupts",i,3) && !i[0] && i[1]==438 && i[2]==4 &&
++  of_property_match_string(n,"interrupt-names","combined")==0;
++}
++static inline bool kl_tcu4(struct device_node *n)
++{
++ struct resource r;
++ u32 i[3],id,cells;
++ return n && kl_board() && n->parent==of_root && !strcmp(of_node_full_name(n),"smmuv3_hsdt1") &&
++  of_device_is_available(n) && of_device_is_compatible(n,"mm,smmu-v3") &&
++  !of_property_read_u32(n,"smmuid",&id) && id==4 &&
++  !of_property_read_u32(n,"#iommu-cells",&cells) && cells==2 &&
++  !of_address_to_resource(n,0,&r) && r.start==0xf8500000 && resource_size(&r)==0x60000 &&
++  !of_property_read_u32_array(n,"interrupts",i,3) && !i[0] && i[1]==440 && i[2]==4 &&
++  of_property_match_string(n,"interrupt-names","combined")==0;
++}
++static inline bool kl_tcu(struct device_node *n)
++{
++ return kl_tcu4(n) || kl_tcu3(n);
++}
++/* Only used after kl_host or kl_tcu validated the full DT tuple. */
++static inline bool kl_rc0(struct device_node *n)
++{
++ return n && kl_rc0_enabled && !strcmp(of_node_full_name(n),"pcie_kport_rc@0xec000000");
++}
++static inline bool kl_host(struct device_node *n)
++{
++ struct of_phandle_args a;
++ bool ok, eth = kl_rc0(n);
++ struct resource r;
++ u32 rc;
++ if (!n || !kl_board() ||  n->parent!=of_root || (!eth && strcmp(of_node_full_name(n),"pcie_kport_rc@0xefc00000")) ||
++     !of_device_is_available(n) || !of_device_is_compatible(n,"pcie-kport,rc") ||
++     of_property_read_u32(n,"rc-id",&rc) || rc!=(eth?0:1) || of_address_to_resource(n,0,&r) ||
++     r.start!=(eth?0xec000000:0xefc00000) || resource_size(&r)!=0x400000 || of_property_present(n,"iommu-map") ||
++     of_property_count_u32_elems(n,"iommus")!=3 ||
++     of_parse_phandle_with_args(n,"iommus","#iommu-cells",0,&a)) return false;
++ ok=(eth?kl_tcu3(a.np):kl_tcu4(a.np)) && a.args_count==2 && a.args[0]==(eth?14:15) && !a.args[1];
++ of_node_put(a.np);
++ return ok;
++}
++#endif
+--- a/drivers/iommu/of_iommu.c
++++ b/drivers/iommu/of_iommu.c
+@@ -18,6 +18,7 @@
+ #include <linux/fsl/mc.h>
+ 
+ #include "iommu-priv.h"
++#include "klvv-rc1.h"
+ 
+ static int of_iommu_xlate(struct device *dev,
+ 			  struct of_phandle_args *iommu_spec)
+@@ -88,6 +89,19 @@
+ 	struct of_pci_iommu_alias_info *info = data;
+ 	u32 input_id = alias;
+ 
++	if (kl_host(info->np)) {
++		if (!dev_is_pci(info->dev) || pci_domain_nr(to_pci_dev(info->dev)->bus)!=(kl_rc0(info->np)?0:1) ||
++		    (input_id!=0 && input_id!=256)) return -EXDEV;
++		return of_iommu_configure_dev(info->np,info->dev);
++	}
++	if (of_machine_is_compatible("linux,dummy-virt") &&
++	    of_property_present(of_root, "l420,shared-fixture") &&
++	    of_property_present(info->np, "l420,shared-sid") &&
++	    !of_property_present(info->np, "iommu-map")) {
++		if (input_id != 8 && input_id != 256)
++			return -EXDEV;
++		return of_iommu_configure_dev(info->np, info->dev);
++	}
+ 	return of_iommu_configure_dev_id(info->np, info->dev, &input_id);
+ }
+ 
+--- a/drivers/watchdog/sp805_wdt.c
++++ b/drivers/watchdog/sp805_wdt.c
+@@ -32,6 +32,12 @@
+ #include <linux/watchdog.h>
+ 
+ /* default timeout in seconds */
++static bool l420_lab_wd, l420_board_ok, l420_early;
++static int __init l420_early_arg(char *arg)
++{
++ return kstrtobool(arg, &l420_early);
++}
++early_param("l420.wdearly", l420_early_arg);
+ #define DEFAULT_TIMEOUT		60
+ 
+ #define MODULE_NAME		"sp805-wdt"
+@@ -191,7 +197,13 @@
+ 
+ static int wdt_ping(struct watchdog_device *wdd)
+ {
+-	return wdt_config(wdd, true);
++	int ret = wdt_config(wdd, true);
++	static unsigned int samples;
++
++	if (!ret && l420_board_ok && l420_early && wdd->max_hw_heartbeat_ms == 6000 &&
++	    (++samples <= 3 || !(samples % 10)))
++		pr_info("L420-WD kernel ping %u\n", samples);
++	return ret;
+ }
+ 
+ /* enables watchdog timers reset */
+@@ -241,6 +253,8 @@
+ 	struct sp805_wdt *wdt;
+ 	struct reset_control *rst;
+ 	u64 rate = 0;
++	u32 board_timeout = 0;
++	bool takeover;
+ 	int ret = 0;
+ 
+ 	wdt = devm_kzalloc(&adev->dev, sizeof(*wdt), GFP_KERNEL);
+@@ -299,14 +313,33 @@
+ 	 */
+ 	wdt->wdd.timeout = DEFAULT_TIMEOUT;
+ 	watchdog_init_timeout(&wdt->wdd, 0, &adev->dev);
++	takeover = l420_early && l420_board_ok && adev->res.start == 0xfec36000 &&
++		wdt->rate == 32764 &&
++		!device_property_read_u32(&adev->dev, "default-timeout", &board_timeout) &&
++		board_timeout == 24 &&
++		(readl_relaxed(wdt->base + WDTCONTROL) & INT_ENABLE);
++	if (takeover) {
++		wdt->wdd.timeout = board_timeout;
++		/* First expiry raises FIQ. Core schedules at half this interval. */
++		wdt->wdd.max_hw_heartbeat_ms = 2000 * ((board_timeout / 2 - 1) / 3);
++	}
+ 	wdt_setload(&wdt->wdd, wdt->wdd.timeout);
+ 
+ 	/*
+ 	 * If HW is already running, enable/reset the wdt and set the running
+ 	 * bit to tell the wdt subsystem
+ 	 */
+-	if (wdt_is_running(&wdt->wdd)) {
+-		wdt_enable(&wdt->wdd);
++	dev_info(&adev->dev, "SP805 boot rate=%llu ctrl=%x load=%u value=%u\n", (unsigned long long)wdt->rate, readl_relaxed(wdt->base + WDTCONTROL), readl_relaxed(wdt->base + WDTLOAD), readl_relaxed(wdt->base + WDTVALUE));
++	if (takeover || wdt_is_running(&wdt->wdd)) {
++		/* The first SP805 expiry may signal FIQ before reset. */
++		if (!takeover && l420_lab_wd && adev->res.start == 0xfec36000 && wdt->rate == 32764)
++			wdt->wdd.max_hw_heartbeat_ms = 20000;
++		ret = wdt_enable(&wdt->wdd);
++		if (ret)
++			return ret;
++		if (takeover)
++			dev_info(&adev->dev, "L420-WD early timeout=%u worker_ms=%u\n",
++				 wdt->wdd.timeout, wdt->wdd.max_hw_heartbeat_ms / 2);
+ 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
+ 	}
+ 
+@@ -336,7 +369,8 @@
+ {
+ 	struct sp805_wdt *wdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_active(&wdt->wdd))
++	if (watchdog_active(&wdt->wdd) || (l420_board_ok && l420_early &&
++	    watchdog_hw_running(&wdt->wdd) && wdt->wdd.max_hw_heartbeat_ms == 6000))
+ 		return wdt_disable(&wdt->wdd);
+ 
+ 	return 0;
+@@ -346,7 +380,8 @@
+ {
+ 	struct sp805_wdt *wdt = dev_get_drvdata(dev);
+ 
+-	if (watchdog_active(&wdt->wdd))
++	if (watchdog_active(&wdt->wdd) || (l420_board_ok && l420_early &&
++	    watchdog_hw_running(&wdt->wdd) && wdt->wdd.max_hw_heartbeat_ms == 6000))
+ 		return wdt_enable(&wdt->wdd);
+ 
+ 	return 0;
+@@ -384,3 +419,53 @@
+ MODULE_AUTHOR("Viresh Kumar <vireshk@kernel.org>");
+ MODULE_DESCRIPTION("ARM SP805 Watchdog Driver");
+ MODULE_LICENSE("GPL");
++
++/* Temporary L420 boot-clock description. No CRG register writes. */
++#include <linux/clk-provider.h>
++#include <linux/of_address.h>
++static int __init lab_wd_arg(char *s)
++{
++ return kstrtobool(s, &l420_lab_wd);
++}
++early_param("l420.wdclk", lab_wd_arg);
++
++static int __init l420_boot_clock(void)
++{
++ static __be32 refs[2];
++ static struct property clocks = {
++  .name = "clocks", .value = refs, .length = sizeof(refs),
++ };
++ struct device_node *wd, *src;
++ struct clk_hw *hw;
++ struct resource res;
++ u32 board;
++ int rc;
++ if (!l420_lab_wd || !of_machine_is_compatible("hisilicon,baltimore") ||
++     of_property_read_u32(of_root, "board_id", &board) || board != 0x233d93)
++  return 0;
++ wd = of_find_node_by_path("/amba/watchdog0");
++ src = of_find_node_by_name(NULL, "pclk_wd0");
++ rc = -ENODEV;
++ if (!wd || !src || !src->phandle || !of_device_is_compatible(wd,"arm,sp805") ||
++     of_address_to_resource(wd, 0, &res) || res.start != 0xfec36000)
++  goto out;
++ hw = clk_hw_register_fixed_rate(NULL, "l420-boot-wd", NULL, 0, 32764);
++ if (IS_ERR(hw)) {
++  rc = PTR_ERR(hw);
++  goto out;
++ }
++ rc = of_clk_add_hw_provider(src, of_clk_hw_simple_get, hw);
++ if (rc) {
++  clk_hw_unregister_fixed_rate(hw);
++  goto out;
++ }
++ refs[0] = refs[1] = cpu_to_be32(src->phandle);
++ rc = of_update_property(wd, &clocks);
++ l420_board_ok = !rc;
++out:
++ pr_info("L420 watchdog boot clock setup rc=%d\n", rc);
++ of_node_put(wd);
++ of_node_put(src);
++ return rc;
++}
++arch_initcall(l420_boot_clock);
+--- a/fs/pstore/ram.c
++++ b/fs/pstore/ram.c
+@@ -20,6 +20,8 @@
+ #include <linux/compiler.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/sizes.h>
+ #include <linux/mm.h>
+ 
+ #include "internal.h"
+@@ -645,6 +647,43 @@
+ 	return 0;
+ }
+ 
++/* L420 firmware describes the log buffer by phandle, with 64-bit sizes. */
++static int l420_ramlog(struct device_node *np, struct ramoops_platform_data *pd)
++{
++	struct device_node *mem;
++	struct reserved_mem *r;
++	struct resource reg;
++	u64 record, console, pmsg, ftrace;
++	int ret = -EINVAL;
++
++	mem = of_parse_phandle(np, "memory-region", 0);
++	if (!mem)
++		return -EINVAL;
++	r = of_reserved_mem_lookup(mem);
++	if (!r || !of_node_name_eq(mem, "pstore-mem") ||
++	    of_address_to_resource(mem, 0, &reg) ||
++	    reg.start != r->base || resource_size(&reg) != r->size ||
++	    r->size != SZ_1M || !IS_ALIGNED(r->base, PAGE_SIZE))
++		goto done;
++	if (of_property_read_u64(np, "record-size", &record) ||
++	    of_property_read_u64(np, "console-size", &console) ||
++	    of_property_read_u64(np, "pmsg-size", &pmsg) ||
++	    of_property_read_u64(np, "ftrace-size", &ftrace) ||
++	    record != SZ_128K || console != SZ_512K || pmsg != SZ_128K || ftrace)
++		goto done;
++	pd->mem_address = r->base;
++	pd->mem_size = r->size;
++	pd->record_size = record;
++	pd->console_size = console;
++	pd->pmsg_size = pmsg;
++	pd->max_reason = KMSG_DUMP_OOPS;
++	pr_info("L420 reserved log region verified\n");
++	ret = 0;
++done:
++	of_node_put(mem);
++	return ret;
++}
++
+ static int ramoops_parse_dt(struct platform_device *pdev,
+ 			    struct ramoops_platform_data *pdata)
+ {
+@@ -656,6 +695,11 @@
+ 
+ 	dev_dbg(&pdev->dev, "using Device Tree\n");
+ 
++	if (of_machine_is_compatible("hisilicon,baltimore") &&
++	    of_property_present(of_node, "memory-region") &&
++	    !of_property_present(of_node, "reg"))
++		return l420_ramlog(of_node, pdata);
++
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	if (!res) {
+ 		dev_err(&pdev->dev,

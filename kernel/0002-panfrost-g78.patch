@@ -1,0 +1,385 @@
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+@@ -125,6 +125,10 @@
+ 	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+ 	unsigned long freq = ULONG_MAX;
+ 
++	/* KLVV only exposes a virtual OPP table. LPM3 owns it. */
++	if (pfdev->comp->firmware_g3d)
++		return 0;
++
+ 	if (pfdev->comp->num_supplies > 1) {
+ 		/*
+ 		 * GPUs with more than 1 supply require platform-specific handling:
+--- a/drivers/gpu/drm/panfrost/panfrost_device.c
++++ b/drivers/gpu/drm/panfrost/panfrost_device.c
+@@ -3,6 +3,7 @@
+ /* Copyright 2019 Linaro, Ltd, Rob Herring <robh@kernel.org> */
+ 
+ #include <linux/clk.h>
++#include <linux/clk-provider.h>
+ #include <linux/reset.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+@@ -45,6 +46,13 @@
+ 		return PTR_ERR(pfdev->clock);
+ 	}
+ 
++	if (pfdev->comp->firmware_g3d) {
++		if (strcmp(__clk_get_name(pfdev->clock), "l420-g3d-fw"))
++			return -ENODEV;
++		/* No separate bus clock, rate sampled once LPM3 reports ON. */
++		return clk_prepare_enable(pfdev->clock);
++	}
++
+ 	rate = clk_get_rate(pfdev->clock);
+ 	dev_info(pfdev->dev, "clock rate = %lu\n", rate);
+ 
+@@ -250,6 +258,31 @@
+ 		goto out_regulator;
+ 	}
+ 
++	if (pfdev->comp->firmware_g3d) {
++		unsigned long hz = clk_get_rate(pfdev->clock);
++		if (!hz || regulator_is_enabled(pfdev->regulators[0].consumer) != 1) {
++			err = -ENODEV;
++			goto out_regulator;
++		}
++		panfrost_gpu_init_features(pfdev);
++		if (pfdev->features.id != 0x9202 || pfdev->features.revision != 0x10 ||
++		    pfdev->features.mmu_features != 0x2830 || pfdev->features.as_present != 255 ||
++		    pfdev->features.js_present != 7 || pfdev->features.shader_present != 0x77777777 ||
++		    pfdev->features.l2_present != 1 || pfdev->features.tiler_present != 1 ||
++		    !panfrost_has_hw_feature(pfdev, HW_FEATURE_AARCH64_MMU) ||
++		    !panfrost_has_hw_issue(pfdev, HW_ISSUE_9435) ||
++		    !panfrost_has_hw_issue(pfdev, HW_ISSUE_TTRX_2968_TTRX_3162)) {
++			err = -ENODEV;
++			goto out_regulator;
++		}
++		dev_info(pfdev->dev, "KL-PAN G78 verified cores=%u fw=%lu Hz\n",
++			 (unsigned)hweight64(pfdev->features.shader_present), hz);
++		if (pfdev->comp->identify_only) {
++			err = -ECANCELED;
++			goto out_regulator;
++		}
++	}
++
+ 	err = panfrost_gpu_init(pfdev);
+ 	if (err)
+ 		goto out_regulator;
+--- a/drivers/gpu/drm/panfrost/panfrost_device.h
++++ b/drivers/gpu/drm/panfrost/panfrost_device.h
+@@ -90,6 +90,10 @@
+  * compatible string, typically SoC-specific.
+  */
+ struct panfrost_compatible {
++	/* KLVV retains its firmware IRQ names. */
++	bool uppercase_irq_names;
++	bool firmware_g3d;
++	bool identify_only;
+ 	/* Supplies count and names. */
+ 	int num_supplies;
+ 	const char * const *supply_names;
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -8,6 +8,7 @@
+ #endif
+ 
+ #include <linux/module.h>
++#include <linux/dmi.h>
+ #include <linux/of.h>
+ #include <linux/pagemap.h>
+ #include <linux/platform_device.h>
+@@ -24,10 +25,14 @@
+ #include "panfrost_mmu.h"
+ #include "panfrost_job.h"
+ #include "panfrost_gpu.h"
++#include "panfrost_regs.h"
+ #include "panfrost_perfcnt.h"
+ 
+ #define JOB_REQUIREMENTS (PANFROST_JD_REQ_FS | PANFROST_JD_REQ_CYCLE_COUNT)
+ 
++/* Keep test GPU access inside one short-lived render client. No KMS. */
++static unsigned int klvv_pid;
++module_param(klvv_pid, uint, 0600);
+ static bool unstable_ioctls;
+ module_param_unsafe(unstable_ioctls, bool, 0600);
+ 
+@@ -553,6 +558,10 @@
+ 	struct panfrost_device *pfdev = dev->dev_private;
+ 	struct panfrost_file_priv *panfrost_priv;
+ 
++	if (pfdev->comp->firmware_g3d &&
++	    (!drm_is_render_client(file) || task_tgid_nr(current) != READ_ONCE(klvv_pid)))
++		return -EACCES;
++
+ 	panfrost_priv = kzalloc(sizeof(*panfrost_priv), GFP_KERNEL);
+ 	if (!panfrost_priv)
+ 		return -ENOMEM;
+@@ -722,6 +731,13 @@
+ #endif
+ };
+ 
++/* No generic binding to vendor DT names. This diagnostic also requires
++ * driver_override, a matching board identity and a compatible supply. */
++static const struct panfrost_compatible klvv_g78_data;
++static unsigned int klvv_test;
++static unsigned int klvv_pass;
++module_param(klvv_test, uint, 0400);
++module_param(klvv_pass, uint, 0400);
+ static int panfrost_probe(struct platform_device *pdev)
+ {
+ 	struct panfrost_device *pfdev;
+@@ -738,6 +754,20 @@
+ 	platform_set_drvdata(pdev, pfdev);
+ 
+ 	pfdev->comp = of_device_get_match_data(&pdev->dev);
++	if (klvv_test || pfdev->comp == &klvv_g78_data) {
++		if ((klvv_test < 1 || klvv_test > 3) ||
++		    !dmi_match(DMI_PRODUCT_NAME, "HUAWEI QingYun L420 KLVV-W5821D") ||
++		    strcmp(dev_name(&pdev->dev), "fed40000.mali") ||
++		    !pdev->dev.of_node || strcmp(pdev->dev.of_node->full_name, "mali@FED40000") ||
++		    !of_device_is_compatible(pdev->dev.of_node, "arm,malit6xx"))
++			return -ENODEV;
++		struct panfrost_compatible *compat;
++		compat = devm_kmemdup(&pdev->dev, &klvv_g78_data, sizeof(*compat), GFP_KERNEL);
++		if (!compat)
++			return -ENOMEM;
++		compat->identify_only = klvv_test == 1;
++		pfdev->comp = compat;
++	}
+ 	if (!pfdev->comp)
+ 		return -ENODEV;
+ 
+@@ -755,12 +785,52 @@
+ 	INIT_LIST_HEAD(&pfdev->shrinker_list);
+ 
+ 	err = panfrost_device_init(pfdev);
++	if (!err && pfdev->comp->firmware_g3d) {
++		struct panfrost_mmu *mmu;
++		u32 shaders = gpu_read(pfdev, SHADER_READY_LO);
++		u32 tiler = gpu_read(pfdev, TILER_READY_LO);
++		u32 l2 = gpu_read(pfdev, L2_READY_LO);
++		u32 faults = gpu_read(pfdev, GPU_FAULT_STATUS) |
++			     gpu_read(pfdev, MMU_INT_RAWSTAT) | gpu_read(pfdev, JOB_INT_RAWSTAT);
++		bool ok = shaders == 0x77777777 && l2 == 1 && tiler == 1 &&
++			  !faults && panfrost_job_is_idle(pfdev);
++		dev_info(pfdev->dev, "KL-PAN init ready=%x l2=%x tiler=%x faults=%x idle=%u\n",
++			 shaders, l2, tiler, faults, panfrost_job_is_idle(pfdev));
++		mmu = panfrost_mmu_ctx_create(pfdev);
++		if (!IS_ERR(mmu)) {
++			dev_info(pfdev->dev, "KL-PAN ctx ias=%u oas=%u 4k=%u unbound=%u\n",
++				 mmu->pgtbl_cfg.ias, mmu->pgtbl_cfg.oas,
++				 !!(mmu->pgtbl_cfg.pgsize_bitmap & SZ_4K), mmu->as == -1);
++			ok &= mmu->pgtbl_cfg.ias == 48 && mmu->pgtbl_cfg.oas == 40 &&
++			      (mmu->pgtbl_cfg.pgsize_bitmap & SZ_4K) && mmu->as == -1;
++			panfrost_mmu_ctx_put(mmu);
++		} else {
++			dev_err(pfdev->dev, "KL-PAN ctx rc=%ld\n", PTR_ERR(mmu));
++			ok = false;
++		}
++		if (ok && klvv_test == 3)
++			goto render_only;
++		panfrost_job_suspend_irq(pfdev);
++		panfrost_mmu_suspend_irq(pfdev);
++		panfrost_gpu_suspend_irq(pfdev);
++		panfrost_device_fini(pfdev);
++		if (ok && klvv_test == 2)
++			klvv_pass = 2;
++		err = -ENODEV;
++		goto err_out0;
++	}
++	if (err == -ECANCELED && klvv_test == 1 && pfdev->comp->firmware_g3d) {
++		klvv_pass = 1;
++		err = -ENODEV;
++		goto err_out0;
++	}
+ 	if (err) {
+ 		if (err != -EPROBE_DEFER)
+ 			dev_err(&pdev->dev, "Fatal error during GPU init\n");
+ 		goto err_out0;
+ 	}
+ 
++render_only:
+ 	/* The reason we must manually set the PM status and usage counter is
+ 	 * we have just powered the device up but did not go through the PM
+ 	 * runtime resume callback, so we need to update these ourselves.
+@@ -785,6 +855,8 @@
+ 		goto err_out2;
+ 
+ 	pm_runtime_put_autosuspend(pfdev->dev);
++	if (pfdev->comp->firmware_g3d)
++		klvv_pass = 3;
+ 
+ 	return 0;
+ 
+@@ -810,6 +882,11 @@
+ 	panfrost_gem_shrinker_cleanup(ddev);
+ 
+ 	pm_runtime_get_sync(pfdev->dev);
++	if (pfdev->comp->firmware_g3d) {
++		panfrost_job_suspend_irq(pfdev);
++		panfrost_mmu_suspend_irq(pfdev);
++		panfrost_gpu_suspend_irq(pfdev);
++	}
+ 	pm_runtime_dont_use_autosuspend(pfdev->dev);
+ 	pm_runtime_disable(pfdev->dev);
+ 	panfrost_device_fini(pfdev);
+@@ -866,6 +943,17 @@
+ 	.pm_domain_names = NULL,
+ };
+ 
++/* Only for the board integration node. Do not probe a legacy kbase node. */
++static const char * const klvv_supplies[] = { "gpu", NULL };
++static const struct panfrost_compatible klvv_g78_data = {
++	.firmware_g3d = true,
++	.uppercase_irq_names = true,
++	.num_supplies = ARRAY_SIZE(klvv_supplies) - 1,
++	.supply_names = klvv_supplies,
++	.num_pm_domains = 1,
++	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
++};
++
+ static const struct panfrost_compatible allwinner_h616_data = {
+ 	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
+ 	.supply_names = default_supplies,
+@@ -941,6 +1029,7 @@
+ };
+ 
+ static const struct of_device_id dt_match[] = {
++	{ .compatible = "hisilicon,klvv-g78-jm", .data = &klvv_g78_data },
+ 	/* Set first to probe before the generic compatibles */
+ 	{ .compatible = "amlogic,meson-gxm-mali",
+ 	  .data = &amlogic_data, },
+--- a/drivers/gpu/drm/panfrost/panfrost_features.h
++++ b/drivers/gpu/drm/panfrost/panfrost_features.h
+@@ -121,6 +121,21 @@
+ 	BIT_ULL(HW_FEATURE_IDVS_GROUP_SIZE) | \
+ 	BIT_ULL(HW_FEATURE_CLEAN_ONLY_SAFE))
+ 
++/* Same set as g57. Arm's tBEx feature list additionally names L2_CONFIG and
++ * FLUSH_INV_SHADER_OTHER, neither of which panfrost implements.
++ */
++#define hw_features_g78 (\
++	BIT_ULL(HW_FEATURE_JOBCHAIN_DISAMBIGUATION) | \
++	BIT_ULL(HW_FEATURE_PWRON_DURING_PWROFF_TRANS) | \
++	BIT_ULL(HW_FEATURE_XAFFINITY) | \
++	BIT_ULL(HW_FEATURE_FLUSH_REDUCTION) | \
++	BIT_ULL(HW_FEATURE_PROTECTED_MODE) | \
++	BIT_ULL(HW_FEATURE_PROTECTED_DEBUG_MODE) | \
++	BIT_ULL(HW_FEATURE_COHERENCY_REG) | \
++	BIT_ULL(HW_FEATURE_AARCH64_MMU) | \
++	BIT_ULL(HW_FEATURE_IDVS_GROUP_SIZE) | \
++	BIT_ULL(HW_FEATURE_CLEAN_ONLY_SAFE))
++
+ static inline bool panfrost_has_hw_feature(struct panfrost_device *pfdev,
+ 					   enum panfrost_hw_feature feat)
+ {
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+@@ -240,9 +240,12 @@
+ 	/* MediaTek MT8188 Mali-G57 MC3 */
+ 	GPU_MODEL(g57, 0x9093,
+ 		GPU_REV(g57, 0, 0)),
++	/* G78 ID 0x9202 is normalized by panfrost_model_cmp. */
++	GPU_MODEL(g78, 0x9002),
++	{ 0 }, /* panfrost_gpu_init_features terminates on model->name */
+ };
+ 
+-static void panfrost_gpu_init_features(struct panfrost_device *pfdev)
++void panfrost_gpu_init_features(struct panfrost_device *pfdev)
+ {
+ 	u32 gpu_id, num_js, major, minor, status, rev;
+ 	const char *name = "unknown";
+@@ -498,7 +501,8 @@
+ 
+ 	dma_set_max_seg_size(pfdev->dev, UINT_MAX);
+ 
+-	pfdev->gpu_irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "gpu");
++	pfdev->gpu_irq = platform_get_irq_byname(to_platform_device(pfdev->dev),
++			pfdev->comp->uppercase_irq_names ? "GPU" : "gpu");
+ 	if (pfdev->gpu_irq < 0)
+ 		return pfdev->gpu_irq;
+ 
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.h
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.h
+@@ -7,6 +7,7 @@
+ 
+ struct panfrost_device;
+ 
++void panfrost_gpu_init_features(struct panfrost_device *pfdev);
+ int panfrost_gpu_init(struct panfrost_device *pfdev);
+ void panfrost_gpu_fini(struct panfrost_device *pfdev);
+ 
+--- a/drivers/gpu/drm/panfrost/panfrost_issues.h
++++ b/drivers/gpu/drm/panfrost/panfrost_issues.h
+@@ -265,6 +265,14 @@
+ #define hw_issues_g57_r0p0 (\
+ 	BIT_ULL(HW_ISSUE_TTRX_3485))
+ 
++/* Per Arm's tBEx issue lists, these two apply to every G78 revision (r0p0,
++ * r0p1, r1p0), so no revision-specific entries are needed. Note g57 carries
++ * TTRX_3076, which no G78 revision lists.
++ */
++#define hw_issues_g78 (\
++	BIT_ULL(HW_ISSUE_9435) | \
++	BIT_ULL(HW_ISSUE_TTRX_2968_TTRX_3162))
++
+ static inline bool panfrost_has_hw_issue(const struct panfrost_device *pfdev,
+ 					 enum panfrost_hw_issue issue)
+ {
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -195,6 +195,12 @@
+ 	return 1;
+ }
+ 
++/* One board, one diagnostic client. Record counters only, never command data.
++ * IRQ done/failed are serialized by job_lock and read after client close. */
++static unsigned int klvv_done;
++static unsigned int klvv_failed;
++module_param(klvv_done, uint, 0400);
++module_param(klvv_failed, uint, 0400);
+ static void panfrost_job_hw_submit(struct panfrost_job *job, int js)
+ {
+ 	struct panfrost_device *pfdev = job->pfdev;
+@@ -435,6 +441,8 @@
+ 	u32 js_status = job_read(pfdev, JS_STATUS(js));
+ 	const char *exception_name = panfrost_exception_name(js_status);
+ 	bool signal_fence = true;
++	if (pfdev->comp->firmware_g3d)
++		WRITE_ONCE(klvv_failed, klvv_failed + 1);
+ 
+ 	if (!panfrost_exception_is_fault(js_status)) {
+ 		dev_dbg(pfdev->dev, "js event, js=%d, status=%s, head=0x%x, tail=0x%x",
+@@ -485,6 +493,8 @@
+ static void panfrost_job_handle_done(struct panfrost_device *pfdev,
+ 				     struct panfrost_job *job)
+ {
++	if (pfdev->comp->firmware_g3d)
++		WRITE_ONCE(klvv_done, klvv_done + 1);
+ 	/* Set ->jc to 0 to avoid re-submitting an already finished job (can
+ 	 * happen when we receive the DONE interrupt while doing a GPU reset).
+ 	 */
+@@ -861,7 +871,8 @@
+ 	INIT_WORK(&pfdev->reset.work, panfrost_reset_work);
+ 	spin_lock_init(&js->job_lock);
+ 
+-	js->irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "job");
++	js->irq = platform_get_irq_byname(to_platform_device(pfdev->dev),
++			pfdev->comp->uppercase_irq_names ? "JOB" : "job");
+ 	if (js->irq < 0)
+ 		return js->irq;
+ 
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -901,7 +901,8 @@
+ {
+ 	int err;
+ 
+-	pfdev->mmu_irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "mmu");
++	pfdev->mmu_irq = platform_get_irq_byname(to_platform_device(pfdev->dev),
++			pfdev->comp->uppercase_irq_names ? "MMU" : "mmu");
+ 	if (pfdev->mmu_irq < 0)
+ 		return pfdev->mmu_irq;
+ 

@@ -1,0 +1,4 @@
+static const u32 dcxo[14]={
+ 0,(u32)-262144,0,0x68db8b,0x1d0000,0,0,1,
+ 0x03a103a0,0x03a303a2,0x03aa03a4,0x03ad03ac,0x000103ae,0xa0a0a0a0
+};

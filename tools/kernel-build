@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+tarball=$(realpath -e "${1:?path to linux-6.18.68.tar.xz}")
+dir=$(realpath -m "${2:-$repo/build}")
+case "$dir" in *[[:space:]]*) echo "Kbuild requires a path without spaces" >&2;exit 2;;esac
+sha=9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
+test "$(sha256sum "$tarball" |cut -d' ' -f1)" = "$sha" || { echo "unexpected source archive" >&2;exit 2; }
+mkdir -p "$dir"
+mkdir "$dir/linux" "$dir/out"
+tar -xf "$tarball" --strip-components=1 -C "$dir/linux"
+for p in "$repo"/kernel/0*.patch; do
+ patch --batch -F0 -p1 -d "$dir/linux" < "$p"
+done
+export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE-aarch64-linux-gnu-} KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=l420
+cp "$repo/kernel/l420.config" "$dir/out/.config"
+make -s -C "$dir/linux" O="$dir/out" olddefconfig
+make -s -C "$dir/linux" O="$dir/out" -j"${JOBS:-4}" Image modules
+test "$(cat "$dir/out/include/config/kernel.release")" = 6.18.68-l420-rc21
+test -s "$dir/out/Module.symvers"
+echo "Image and kernel modules built in $dir/out"

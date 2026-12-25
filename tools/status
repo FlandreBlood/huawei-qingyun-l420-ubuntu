@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Emit only predefined labels, booleans and numeric error counters.
+set -eu
+python3 -B "$(dirname "$0")/probe.py"
+if [ "$(uname -r)" = 6.18.68-l420-rc21 ]; then
+    echo "kernel series: match"
+else
+    echo "kernel series: different"
+fi
+for m in kl_ufs_stage l420_edp l420_bl l420_ec l420_hid l420_keys klvv_fp l420_g3d panfrost kl_rc0_bus kl_tcu_cycle kl_peer; do
+    if [ -d "/sys/module/$m" ]; then state=present; else state=absent; fi
+    printf '%-22s %s\n' "$m" "$state"
+done
+for f in module/kl_ufs_stage/parameters/faults fs/ext4/klstage/errors_count module/panfrost/parameters/klvv_failed; do
+    value=$(cat "/sys/$f" 2>/dev/null || true)
+    case "$value" in ''|*[!0-9]*) value=unavailable;; esac
+    printf '%s %s\n' "$f" "$value"
+done

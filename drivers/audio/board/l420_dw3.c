@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/platform_device.h>
+#include <linux/module.h>
+#include <linux/of_address.h>
+#include <linux/io.h>
+#include <linux/screen_info.h>
+static void __iomem *checked(const char *compat, u32 start, u32 size)
+{
+ struct device_node *n=of_find_compatible_node(NULL,NULL,compat);
+ struct resource r;
+ bool valid=n && of_device_is_available(n) && !of_address_to_resource(n,0,&r)
+  && r.start==start && resource_size(&r)==size;
+ of_node_put(n);
+ return valid ? ioremap(start,size) : NULL;
+}
+#include <linux/clk-provider.h>
+#include <linux/clkdev.h>
+#include <linux/of_platform.h>
+#include <linux/i2c.h>
+#include <linux/unaligned.h>
+static struct clk *clk;
+static struct clk_lookup *lookup;
+static struct platform_device *dw;
+/* Bind only the controller. No automatic discovery of unrelated clients. */
+static void cleanup(void)
+{
+ if (!IS_ERR_OR_NULL(dw)) platform_device_unregister(dw);
+ if (lookup) clkdev_drop(lookup);
+ if (!IS_ERR_OR_NULL(clk)) clk_unregister_fixed_rate(clk);
+}
+static int __init start(void)
+{
+ struct device_node *np;
+ struct platform_device *old;
+ struct resource res={};
+ u32 board,gate,rst;
+ u64 rate;
+ void __iomem *p;
+ bool idle;
+ int ret=-ENODEV;
+ if (!of_machine_is_compatible("hisilicon,baltimore") ||
+     of_property_read_u32(of_root,"board_id",&board) || board!=0x233d93) return -ENODEV;
+ np=of_find_node_by_path("/amba/i2c@FA04C000");
+ if (!np) return -ENODEV;
+ if (!of_device_is_available(np) || !of_device_is_compatible(np,"hisilicon,designware-i2c") ||
+     of_address_to_resource(np,0,&res) || res.start!=0xfa04c000 || resource_size(&res)!=4096 ||
+     of_property_read_u64(np,"clock-rate",&rate) || rate!=0x69db9c0) goto out;
+ old=of_find_device_by_node(np);
+ if (!old) goto out;
+ idle=!device_is_bound(&old->dev);put_device(&old->dev);
+ if (!idle) goto out;
+ p=checked("hisilicon,clk-cs-extreme-crgctrl",0xfff05000,4096);
+ if (!p) goto out;
+ gate=readl(p+0x2c);rst=readl(p+0x80);iounmap(p);
+ if (gate==~0U || !(gate&BIT(7)) || (rst&BIT(7))) goto out;
+ p=ioremap(res.start,4096);
+ if (!p) goto out;
+ idle=readl(p+0xfc)==0x44570140 && readl(p+0x70)==6 && readl(p+0x9c)==0;
+ iounmap(p);
+ if (!idle) goto out;
+ clk=clk_register_fixed_rate(NULL,"l420-i2c3-boot",NULL,0,rate);
+ if (IS_ERR(clk)) goto out;
+ lookup=clkdev_create(clk,NULL,"i2c_designware.4203");
+ if (!lookup) goto fail;
+ dw=platform_device_register_simple("i2c_designware",4203,&res,1);
+ if (IS_ERR(dw)||!device_is_bound(&dw->dev)) goto fail;
+ pr_info("L420-DW3 registered rate=%llu using polling\n",rate);
+ ret=0;
+ if (!ret) goto out;
+fail:
+ cleanup();
+out:
+ of_node_put(np);
+ return ret;
+}
+module_init(start);
+module_exit(cleanup);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("L420 I2C3 firmware clock handoff");

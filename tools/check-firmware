@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+manifest=$(realpath "$(dirname "$0")/../drivers/wifi/firmware.sha256")
+cd "${1:-/vendor}"
+exec sha256sum --strict --check "$manifest"
