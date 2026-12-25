@@ -2,6 +2,12 @@
 
 Experimental ARM64 board support for the Huawei QingYun L420, KLVV-W5821D, Kirin 9006C. One reference machine booted Ubuntu 26.04.1 LTS from internal UFS, with a Wayland desktop and fingerprint login. This repository contains source code, tests and diagnostics. No installation image or machine-specific data is included.
 
+## Prebuilt ARM64 package
+
+[Download the driver kit](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.1.1-preview) and verify it against SHA256SUMS. It contains the patched kernel, matching kernel modules, 38 external drivers and the generic Hi1105 tables. Run `sudo apt install ./l420-driver-kit_0.1.1-1_arm64.deb` on ARM64, then `l420-drivers verify` and `l420-drivers check`. The package stages files only. It never switches kernels, loads modules or changes boot entries. Stock 5.4 cannot load these modules. No UFS profile, complete boot media or proprietary runtime is included.
+
+`l420-drivers prepare` creates a new directory named `L420-kit`, incorporating six verified files from the current machine's `/vendor`. Alternatively, supply `--from ./hw-kv-conn_2023.12.05_arm64.deb` from the Kylin 2403 Update1 Kirin 9006C media. This step is local and does not execute vendor scripts. Do not redistribute the resulting directory. See [prebuilt guide](prebuilt.md).
+
 ## Read-only checks on the target
 
 ~~~sh
@@ -27,7 +33,7 @@ The script checks the expected source archive, applies the platform and GPU patc
 ## Integration boundaries
 
 - The reference setup uses a board-specific EFI handoff, initramfs, clock and power sequencing, Mesa integration and vendor services. Preserve the target machine's own firmware and recovery path.
-- Hi1105 WLAN shares hardware with Bluetooth. See [the Hi1105 guide](../drivers/wifi/README.md) for the additional external lookup table required by the source release. Radio calibration and addresses must come from the destination device. The tested configuration targets mainland China.
+- Hi1105 WLAN shares hardware with Bluetooth. See [the Hi1105 guide](../drivers/wifi/README.md) for how to build the lookup tables from the included coefficients. Radio calibration and addresses must come from the destination device. The tested configuration targets mainland China.
 - The fingerprint module is a transport only. Matching TEE, vendor HAL and desktop services are required. Enroll on the destination machine.
 - UFS is intentionally separate. The checker reads both GPT copies and validates a single supported geometry. A generated header binds the module to the actual disk and filesystem. Do not reuse headers or modules across machines. Never change partitions merely to pass the check.
 - A standard ARM64 ISO, a stock kernel or loading all modules in sequence will not reproduce the reference system. Use a separate test environment first. No V600 hardware video decode claim is made.

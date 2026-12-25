@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Make the generic Hi1105 data file from the GPL coefficient source."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import re
+import struct
+
+WIFI = Path(__file__).resolve().parents[1] / "drivers/wifi"
+SHA = "24817754ed5758c2ac687e0eecc4e42701e862e0de0ac149f3ea128afad90650"
+INPUTS = {
+    "hmac_cali_arr_init.c": "0a8be62dc064d9debc057a2c6726366ec2d1ecead343d07ff0e3db05dd4af0bd",
+    "hmac_cali_mgmt.c": "19a647da74284e91f4bf48d1e3144c48c27727193c9eeb43d0df99afd93bdfb0",
+}
+
+
+def read_c(directory, rows):
+    # Only numeric initializers from the pinned GPL source. Never run input code.
+    text = ""
+    for name, digest in INPUTS.items():
+        raw = (directory / name).read_bytes()
+        if sha256(raw).hexdigest() != digest:
+            raise ValueError("Upstream checksum mismatch: " + name)
+        text += raw.decode("latin1") + "\n"
+    lines = ["# SPDX-License-Identifier: GPL-2.0-only",
+             "# Kirin 9000 kernel 11399ea8, Hi1105 numeric tables only.",
+             "# Reordered and serialized as decimal rows on 2026-12-25.",
+             "# See NOTICE.md and tools/build-matrix for source and format."]
+    for _, name, _, _ in rows:
+        match = re.search(r"\b" + re.escape(name) + r"\s*\[[^;]+?=\s*\{(.*?)\}\s*;", text, re.S)
+        if not match:
+            raise ValueError("Missing array: " + name)
+        body = re.sub(r"/\*.*?\*/", "", match[1], flags=re.S)
+        values = [str(int(x, 0)) for x in re.findall(r"-?(?:0[xX][a-fA-F0-9]+|\d+)", body)]
+        lines.append("[" + name + "]")
+        lines.extend(" ".join(values[j:j+12]) for j in range(0, len(values), 12))
+    return "\n".join(lines) + "\n"
+
+
+def pack(text, rows):
+    sections = {}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            if current in sections:
+                raise ValueError("Duplicate table")
+            sections[current] = []
+        else:
+            sections[current].extend(map(int, line.split()))
+    out = bytearray()
+    if len(rows) != 23 or len(sections) != 23:
+        raise ValueError("Expected 23 arrays")
+    for i, (number, name, size, digest) in enumerate(rows):
+        fmt = "i" if i < 12 else "I" if i < 15 else "h"
+        values = sections[name]
+        raw = struct.pack("<%d%s" % (len(values), fmt), *values)
+        if i != int(number) or len(raw) != int(size) or sha256(raw).hexdigest() != digest:
+            raise ValueError("Invalid table: " + name)
+        out.extend(raw)
+    if len(out) != 39632 or sha256(out).hexdigest() != SHA:
+        raise ValueError("Unexpected aggregate hash")
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("output", type=Path)
+    p.add_argument("--upstream", type=Path, help="regenerate text from the pinned hmac directory")
+    a = p.parse_args()
+    rows = [line.split() for line in (WIFI / "matrix.tsv").read_text().splitlines()]
+    text = read_c(a.upstream, rows) if a.upstream else (WIFI / "coefficients.txt").read_text()
+    data = pack(text, rows)
+    with a.output.open("xb") as f:
+        f.write(text.encode("ascii") if a.upstream else data)
+    print("Verified 23 generic Hi1105 tables (%d bytes), SHA-256 %s" % (len(data), SHA))
+
+
+if __name__ == "__main__":
+    main()

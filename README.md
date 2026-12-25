@@ -6,9 +6,22 @@ Out-of-tree drivers and kernel patches for the Huawei QingYun L420. Tested on on
 
 华为擎云 L420 的社区驱动移植。包含 Hi1105 双频 Wi-Fi、蓝牙、Mali-G78、PCIe、键盘热键、UFS 等驱动源码和 Linux 补丁。可从源码构建，当前为 **开发者预览**。
 
-> 已在一台 KLVV-W5821D 上从内置盘启动 GNOME 并完成指纹登录。完整实机环境还使用了目标机固件、板级校准、厂商服务和专用 initramfs。仓库只发布可复用的源码和工具，不能直接刷机。L460、其他 SKU 和不同容量的 UFS 尚未验证。
+> 已在一台 KLVV-W5821D 上从内置盘启动 GNOME 并完成指纹登录。完整实机环境还使用了目标机固件、板级校准、厂商服务和专用 initramfs。预编译包还需集成到目标机的启动环境中，不能直接刷机。L460、其他 SKU 和不同容量的 UFS 尚未验证。
 
-## 快速开始
+## 免编译下载
+
+**[下载 ARM64 驱动包 .deb](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download/v0.1.1-preview/l420-driver-kit_0.1.1-1_arm64.deb)** · [校验文件与源码](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.1.1-preview) · **[使用说明](docs/prebuilt.md)**
+
+驱动包提供配套内核、内核模块、38 个板级驱动和 Hi1105 通用表。配合原机 `/vendor` 目录或麒麟华为专版里的无线安装包，可以在本地生成驱动目录。安装 `.deb` 只放置文件和检查工具，不会切换内核或改写引导。UFS 和桌面服务仍需单独适配。
+
+~~~sh
+# 在 ARM64 目标机上下载并按说明校验后执行
+sudo apt install ./l420-driver-kit_0.1.1-1_arm64.deb
+l420-drivers verify
+l420-drivers check
+~~~
+
+## 从源码开始
 
 在待检查的华为上运行以下命令。检查不需要 root，不加载驱动，也不修改分区。
 
@@ -25,7 +38,7 @@ make probe
 | 子系统 | 参考机验证结果 | 源码和边界 |
 | --- | --- | --- |
 | 平台 | 8 核在线，GNOME Wayland 可登录 | [内核补丁](kernel)，SP805、IOMMU、SMMU、pstore |
-| Hi1105 Wi-Fi | NetworkManager 连接 2.4 / 5 GHz，测试过 WPA2-PSK | [FullMAC](drivers/wifi)，依赖板级配置、设备固件和本地生成的通用表 |
+| Hi1105 Wi-Fi | NetworkManager 连接 2.4 / 5 GHz，测试过 WPA2-PSK | [FullMAC](drivers/wifi)，依赖板级配置、设备固件和随预编译包提供的通用表 |
 | 蓝牙 | 扫描、配对、A2DP 播放 | [蓝牙](drivers/bluetooth)，和 Wi-Fi 共用电源与总线 |
 | 有线 | 板载千兆网口与 SSH | [PCIe RC0](drivers/ether)，配合 r8169 |
 | 图形 | 内屏、亮度、Mali-G78 桌面渲染 | [G3D](drivers/g3d)、[Panfrost 补丁](kernel/0002-panfrost-g78.patch)，需适配用户态 |

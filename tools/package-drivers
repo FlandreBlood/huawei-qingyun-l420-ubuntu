@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build from a clean matching kernel output and a fresh checkout. No root needed.
+set -euo pipefail
+umask 022
+export LC_ALL=C
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+out=$(realpath -e "${1:?Usage: tools/package-drivers KERNEL_OUTPUT DESTINATION}")
+dest=$(realpath -m "${2:?Missing destination}")
+release=6.18.68-l420-rc21
+version=0.1.1-1
+package=l420-driver-kit
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
+export KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=l420
+cross=${CROSS_COMPILE-aarch64-linux-gnu-}
+test "$(cat "$out/include/config/kernel.release")" = "$release"
+test -s "$out/Module.symvers" && test -s "$out/System.map" || exit 1
+cmp kernel/l420.config "$out/.config"
+test "$(wc -l <packaging/modules.list)" -eq 38
+mkdir -p "$dest"
+deb=$dest/${package}_${version}_arm64.deb
+if test -e "$deb"; then echo "Destination already exists" >&2; exit 1; fi
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+pkg=$tmp/pkg
+home=$pkg/usr/lib/l420-driver-kit
+doc=$pkg/usr/share/doc/$package
+payload=$home/payload
+mods=$payload/lib/modules/$release
+pilot=$payload/vendor/firmware/hi1105/pilot
+install -d "$pkg/DEBIAN" "$pkg/usr/bin" "$doc" "$payload/boot" "$mods/extra/l420" "$pilot"
+install -m 644 "$out/arch/arm64/boot/Image" "$payload/boot/Image"
+install -m 644 "$out/.config" "$payload/boot/config-$release"
+install -m 644 "$out/modules.builtin" "$out/modules.builtin.modinfo" "$mods/"
+sed 's|^\(.*\)\.o$|kernel/\1.ko|' "$out/modules.order" >"$mods/modules.order"
+while IFS= read -r item; do
+    [[ "$item" =~ ^kernel/[a-zA-Z0-9._+/-]+\.ko$ && "$item" != *..* ]] || exit 1
+    install -Dm 644 "$out/${item#kernel/}" "$mods/$item"
+done <"$mods/modules.order"
+find drivers -type f -name '*.ko' -not -path 'drivers/ufs/*' -printf '%f\n' | sort >"$tmp/modules"
+diff -u packaging/modules.list "$tmp/modules"
+while IFS= read -r name; do
+    [[ "$name" =~ ^[a-z0-9_]+\.ko$ && "$name" != kl_ufs* ]] || exit 1
+    mod=$(find drivers -type f -name "$name" -not -path 'drivers/ufs/*')
+    test "$(modinfo -F name "$mod")" = "${name%.ko}"
+    case "$(modinfo -F license "$mod")" in GPL|"GPL v2") ;; *) exit 1;; esac
+    test "$(modinfo -F vermagic "$mod" | cut -d' ' -f1)" = "$release"
+    install -m 644 "$mod" "$mods/extra/l420/$name"
+done <"$tmp/modules"
+find "$mods" -name '*.ko' -print0 | xargs -0 -n 80 "${cross}strip" --strip-debug
+depmod -b "$payload" -e -F "$out/System.map" "$release" 2>"$tmp/depmod"
+if test -s "$tmp/depmod"; then cat "$tmp/depmod" >&2; exit 1; fi
+tools/build-matrix "$pilot/kl-matrix.bin"
+install -m 644 drivers/wifi/firmware.sha256 tools/probe.py "$home/"
+install -m 755 tools/l420-drivers "$home/"
+ln -s ../lib/l420-driver-kit/l420-drivers "$pkg/usr/bin/l420-drivers"
+install -m 644 docs/prebuilt.md "$home/README.md"
+install -m 644 LICENSE NOTICE.md "$doc/"
+cat NOTICE.md LICENSE >"$doc/copyright"
+cat >"$pkg/DEBIAN/control" <<EOF
+Package: $package
+Version: $version
+Architecture: arm64
+Section: kernel
+Priority: optional
+Maintainer: FlandreBlood <49862672+FlandreBlood@users.noreply.github.com>
+Depends: python3 (>= 3.8), coreutils
+Homepage: https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu
+Description: Huawei QingYun L420 offline ARM64 kernel and driver kit
+ Linux $release, matching kernel modules and Hi1105 tables.
+ Stages files under /usr/lib/l420-driver-kit only. No autoload, bootloader
+ changes, UFS profiles, device identity or proprietary firmware.
+EOF
+(
+    cd "$home"
+    find . -type f -not -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+    ./l420-drivers verify
+)
+(
+    cd "$pkg"
+    find usr -type f -print0 | sort -z | xargs -0 md5sum >DEBIAN/md5sums
+)
+dpkg-deb --root-owner-group -Zxz -z4 --build "$pkg" "$tmp/kit.deb"
+install -m 644 "$tmp/kit.deb" "$deb"
+sha256sum "$deb"

@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Read-only L420 inventory or offline preparation. Never load modules."""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PAYLOAD = HERE / "payload"
+KERNEL = "6.18.68-l420-rc21"
+OEM_NAME = "hw-kv-conn_2023.12.05_arm64.deb"
+OEM_SHA = "3337643011b8980dc8eabcf248d29f1b805bf956ad1eb6032fe66de3027b51c9"
+LIMIT = 4 * 1024 * 1024
+MANIFEST = HERE / "firmware.sha256"
+if not MANIFEST.exists():
+    MANIFEST = HERE.parent / "drivers/wifi/firmware.sha256"
+
+
+def read_file(path):
+    # No FIFO, device, symlink leaf or unbounded reads.
+    fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:
+            raise ValueError("需要小于 4 MiB 的普通文件")
+        data = stream.read(LIMIT + 1)
+        if len(data) > LIMIT:
+            raise ValueError("文件过大")
+        return data
+
+
+def read_deb(path, entries):
+    data = read_file(path)
+    if hashlib.sha256(data).hexdigest() != OEM_SHA:
+        raise ValueError("无线安装包版本不匹配，已停止。需要 " + OEM_NAME)
+    # Pass the exact verified bytes to dpkg-deb. No maintainer scripts run.
+    with tempfile.TemporaryFile() as deb:
+        deb.write(data)
+        deb.seek(0)
+        raw = subprocess.run(["/usr/bin/dpkg-deb", "--fsys-tarfile", "/proc/self/fd/0"],
+                             stdin=deb, stdout=subprocess.PIPE, check=True).stdout
+    found = {}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+        for member in tf:
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            if not name.startswith("vendor/") or name[7:] not in entries:
+                continue
+            key = name[7:]
+            if key in found or not member.isfile() or member.size > LIMIT:
+                raise ValueError("安装包文件异常")
+            found[key] = tf.extractfile(member).read()
+    return found
+
+
+def firmware(source):
+    entries = {}
+    for line in MANIFEST.read_text(encoding="ascii").splitlines():
+        digest, key = line.split()
+        if key.startswith("/") or ".." in Path(key).parts or key in entries:
+            raise ValueError("固件清单路径异常")
+        entries[key] = digest
+    if len(entries) != 6:
+        raise ValueError("固件清单不完整")
+    if source.is_dir() and (source / "third-party/klvv" / OEM_NAME).is_file():
+        source = source / "third-party/klvv" / OEM_NAME
+    if source.is_dir():
+        if (source / "vendor").is_dir():
+            source = source / "vendor"
+        found = {key: read_file(source / key) for key in entries}
+    else:
+        found = read_deb(source, entries)
+    for key, digest in entries.items():
+        if key not in found or hashlib.sha256(found[key]).hexdigest() != digest:
+            raise ValueError("固件校验失败 " + key)
+    print("OK    6/6 Hi1105 固件及配置")
+    return found
+
+
+def verify():
+    if not (HERE / "SHA256SUMS").is_file():
+        raise ValueError("缺少预编译文件，请使用 Release 中的 ARM64 包")
+    subprocess.run(["/usr/bin/sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"],
+                   cwd=HERE, check=True)
+    mods = PAYLOAD / "lib/modules" / KERNEL
+    if len(list((mods / "extra/l420").glob("*.ko"))) != 38:
+        raise ValueError("驱动包不完整")
+    print("OK    ARM64 Image + 38 个板级模块 + 内核模块 + Hi1105 通用表")
+
+
+def prepare(source, output):
+    if os.path.lexists(output):
+        raise ValueError("输出已存在，请指定新的目录")
+    verify()
+    files = firmware(source)
+    output.mkdir(mode=0o700)
+    try:
+        for sub in ("boot", "lib", "vendor"):
+            shutil.copytree(PAYLOAD / sub, output / sub)
+        for name, data in files.items():
+            target = output / "vendor" / name
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            with target.open("xb") as f:
+                f.write(data)
+            target.chmod(0o644)
+        shutil.copyfile(HERE / "README.md", output / "README.md")
+        (output / "LOCAL-ONLY.txt").write_text(
+            "含本地厂商文件，请勿上传。此目录还缺少引导、UFS 配置和系统服务，不能直接刷盘。\n",
+            encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    print("已准备本地驱动目录。没有更改引导或加载驱动。不能直接刷盘。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="擎云 L420 驱动包。只读检查或离线准备。")
+    parser.add_argument("action", choices=["check", "verify", "firmware", "prepare"])
+    parser.add_argument("--from", dest="source", type=Path, default=Path("/vendor"),
+                        help="本地 vendor 目录、已挂载的麒麟介质根目录或匹配的无线 deb")
+    parser.add_argument("--out", type=Path, default=Path("L420-kit"), help="新建的本地输出目录")
+    args = parser.parse_args()
+    if args.action == "check":
+        ok = subprocess.run([sys.executable, "-I", "-B", str(HERE / "probe.py")]).returncode
+        same = platform.release() == KERNEL
+        print("当前内核版本相符，仍需核对构建及板级配置。" if same else
+              "当前内核版本不同，不能加载这些模块。仅可离线准备。")
+        return 1 if ok or not same else 0
+    if args.action == "verify":
+        verify()
+    elif args.action == "firmware":
+        firmware(args.source)
+    else:
+        prepare(args.source, args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+        print("STOP", exc, file=sys.stderr)
+        sys.exit(1)

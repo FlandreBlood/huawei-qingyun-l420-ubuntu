@@ -41,3 +41,10 @@ __pycache__/
 *.bak
 *.orig
 *.rej
+# Generated packages and local, non-redistributable integration trees
+*.deb
+/L420-kit/
+**/vendor/
+**/MACWLAN*
+**/MACBT*
+**/pa605

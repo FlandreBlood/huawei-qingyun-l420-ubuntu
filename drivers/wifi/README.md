@@ -10,7 +10,7 @@
 | `kl_tcu_cycle` | RC1、共享资源和蓝牙 HCI 传输 | bluetooth、l420_kport |
 | `kl_peer` | Wi-Fi 关联、收发和网络接口 | cfg80211、kl_tcu_cycle、l420_kport |
 
-这套模块依赖 L420 的板载 PCIe 和组合芯片。先用项目根目录的 `make kernel` 和 `make` 完成构建。可通过以下命令核对产物，不需要加载模块。
+这套模块依赖 L420 的板载 PCIe 和组合芯片。可以直接使用[预编译包](../../docs/prebuilt.md)。选择自行编译时，用项目根目录的 `make kernel` 和 `make` 完成构建。可通过以下命令核对产物，不需要加载模块。
 
 ~~~sh
 modinfo -F depends drivers/wifi/kl_peer.ko
@@ -46,15 +46,13 @@ iw dev klscan0 link | grep -E 'freq|signal|bitrate|Not connected'
 
 ## 准备通用查找表
 
-公开版将 23 张 Hi1105 通用表改为运行时读取。需要一个来源可信、符号表完整、与 [matrix.tsv](matrix.tsv) 中各表 SHA-256 均匹配的 AArch64 目标模块。该步骤仅读取指定 ELF 数据，不执行或加载输入模块。不能用另一个型号的模块或逐机校准文件替代。没有匹配模块时，仍可构建和运行逻辑测试，无法完成公开版无线初始化。
+预编译包已包含 `kl-matrix.bin`，无需编译或取得旧模块。源码用户在仓库根目录运行以下命令即可生成同一文件，只需要 Python 3 标准库。
 
 ~~~sh
-# 在仓库根目录，使用带 pyelftools 的 Python 3
-sudo apt install python3-pyelftools
 mkdir -p -m 700 private
-/usr/bin/python3 tools/pack-matrix "${WIFI_MODULE:?set path to matching unstripped module}" private/kl-matrix.bin
+tools/build-matrix private/kl-matrix.bin
 ~~~
 
-输出为 39632 字节。制作目标机自己的启动环境时，将它放入 `/vendor/firmware/hi1105/pilot/kl-matrix.bin`。不要将输出提交到 Git。驱动在使用前会核对长度与整体摘要。`check-firmware` 检查原有的六项输入，额外生成的表由驱动单独检查。
+工具读取 GPL 源码中的 [23 张通用表](coefficients.txt)，按 [matrix.tsv](matrix.tsv) 检查每张表的尺寸和 SHA-256。重建后的 39,632 字节与参考实现一致。来源、修改记录和重新提取命令见 [NOTICE.md](../../NOTICE.md)。旧工具 `tools/pack-matrix` 仍可用于比对匹配的未剥离 ARM64 模块。
 
-参考机原型使用内嵌通用表。公开版导出的表与原型数据逐字节一致，已验证编译和用户态帧测试，新的文件加载路径尚未在真机上验证。
+在目标机匹配的启动环境中，驱动从 `/vendor/firmware/hi1105/pilot/kl-matrix.bin` 读取表。`check-firmware` 检查其余六项输入。表文件由驱动单独校验。逐机射频校准和无线地址仍由原设备提供。参考机原型使用内嵌通用表，新的文件路径还需要真机验证。
