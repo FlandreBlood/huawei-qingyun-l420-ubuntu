@@ -12,6 +12,50 @@ mount -t proc proc /proc || fail proc
 mount -t sysfs sysfs /sys || fail sys
 mount -t tmpfs -o mode=755,nodev,nosuid tmpfs /run || fail run
 mkdir -p /run/l420/data /dev/pts
+# Return to RAM at shutdown so loop0 no longer holds the outer ext4 open.
+mkdir -p /run/initramfs/bin /run/initramfs/proc /run/initramfs/dev /run/initramfs/sys /run/initramfs/oldroot || fail shutdown
+cp /bin/busybox /run/initramfs/bin/ || fail busybox
+cat >/run/initramfs/shutdown <<'END'
+#!/bin/busybox sh
+export PATH=/bin
+/bin/busybox --install -s /bin
+[ -r /proc/mounts ] || mount -t proc proc /proc
+[ -b /dev/loop0 ] || mount -t devtmpfs devtmpfs /dev
+[ -r /sys/block/loop0/size ] || mount -t sysfs sysfs /sys
+echo "L420 RAM shutdown $1"
+sync
+# The original root and moved mounts are under /oldroot after pivot.
+# Move entire subtrees first, including the relocated DATA mount.
+# They must not be children of /oldroot while it is being unmounted.
+for tree in run dev proc sys;do
+ mkdir -p "/hold/$tree"
+ mount -o move "/oldroot/$tree" "/hold/$tree" || echo "L420: cannot relocate $tree"
+done
+inner=$(awk '$1=="/dev/loop0"{print $2;exit}' /proc/mounts)
+outer=$(awk '$1=="/dev/klstage"{print $2;exit}' /proc/mounts)
+case "$inner" in
+ /oldroot) umount "$inner" || mount -t ext4 -o remount,ro /dev/loop0 "$inner";;
+esac
+if ! grep -q '^/dev/loop0 ' /proc/mounts;then
+ losetup -d /dev/loop0 2>/dev/null || :
+ sync
+ case "$outer" in
+  /hold/run/*|/oldroot/*|/run/*) umount "$outer";;
+ esac
+fi
+sync
+if grep -Eq '^/dev/(klstage|loop0) ' /proc/mounts;then
+ echo "L420 shutdown: check storage on next boot"
+else
+ echo "L420 root and DATA detached"
+fi
+case "$1" in
+ reboot|kexec) reboot -f;;
+ halt) halt -f;;
+ *) poweroff -f;;
+esac
+END
+chmod 755 /run/initramfs/shutdown || fail shutdown
 if grep -q "^60000000-63ffffff : reserved" /proc/iomem && ! grep -q "62844000-" /proc/iomem; then
  insmod /l420_edp.ko && insmod /l420_vg0_edp.ko || fail display
 else

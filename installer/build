@@ -39,7 +39,7 @@ ok 2a6fe6a8f7fc88849b013358498586d797ec2c8bb90cf5cce4dc50c0b0a097ac "$factory"
 base=https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download
 deb=l420-driver-kit_0.1.1-1_arm64.deb
 fetch 9dd3bfc03bb6115bc871d3c227cc5e4acebc67604d6ddecd11cfd6acb390978e "$deb" "$base/v0.1.1-preview/$deb"
-fetch 41eb7c225059911f2099873a8f108384b7105771adfbcd7300518b4c42923c3b ufs/kl_ufs_stage.ko "$base/v0.2.0-preview/kl_ufs_stage.ko"
+fetch 41eb7c225059911f2099873a8f108384b7105771adfbcd7300518b4c42923c3b ufs/kl_ufs_stage.ko "$base/v0.2.1-preview/kl_ufs_stage.ko"
 echo 'Checking offline input method and dependencies...'
 while read -r sha name url;do
  fetch "$sha" "transfer/$name" "$url"
@@ -53,7 +53,7 @@ echo 'Extracting a clean Ubuntu base with original file ownership...'
 sudo unsquashfs -no-progress -processors 6 -d "$PWD/root" "$PWD/ubuntu.sq"
 sudo mksquashfs "$PWD/root" "$PWD/base.sq" -no-progress -noappend -processors 6 -comp gzip -Xcompression-level 3 -e var/lib/snapd/seed var/lib/snapd/snaps boot usr/lib/modules
 "$src/assemble" "$PWD"
-img=L420-Ubuntu-26.04.1-v0.2.0-preview.img
+img=L420-Ubuntu-26.04.1-v0.2.1-preview.img
 mv usb.img "$out/$img"
 cd "$out"
 sha256sum "$img" >"$img.sha256"

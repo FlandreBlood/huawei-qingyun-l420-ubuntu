@@ -1,6 +1,6 @@
 # 为另一台擎云 L420 制作 Ubuntu 安装 U 盘
 
-**v0.2.0-preview 仅供有恢复手段的同型号设备试用。** 支持检查的目标是华为擎云 L420 KLVV-W5821D、Kirin 9006C、原厂 512 GB UFS 五分区、独立 ext4 的 `/boot` 和 DATA。已经整盘改装过的机器会被安装器拒绝。L460、其他板号、容量、加密卷和空盘不适用。
+**v0.2.1-preview 仅供有恢复手段的同型号设备试用。** 支持检查的目标是华为擎云 L420 KLVV-W5821D、Kirin 9006C、原厂 512 GB UFS 五分区、独立 ext4 的 `/boot` 和 DATA。已经整盘改装过的机器会被安装器拒绝。L460、其他板号、容量、加密卷和空盘不适用。
 
 ### 安装效果
 
@@ -13,7 +13,7 @@
 
 ## 1. 在 Linux 上制作镜像
 
-已有可信的本地 `.img` 和对应的 `.sha256` 可直接跳到第 2 步。公开发布的是[制作工具和通用模块](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.0-preview)。出于原厂文件的分发限制，需在本地提供两张安装 ISO。无需编译内核。请使用可信来源，精确匹配以下版本，文件可改名。
+已有可信的本地 `.img` 和对应的 `.sha256` 可直接跳到第 2 步。公开发布的是[制作工具和通用模块](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.1-preview)。出于原厂文件的分发限制，需在本地提供两张安装 ISO。无需编译内核。请使用可信来源，精确匹配以下版本，文件可改名。
 
 | 原始 ISO | SHA-256 |
 | --- | --- |
@@ -25,7 +25,7 @@
 ~~~bash
 sudo apt install git curl python3 dpkg util-linux fdisk 7zip \
   squashfs-tools dosfstools mtools cpio gzip
-git clone --branch v0.2.0-preview --depth 1 https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu.git
+git clone --branch v0.2.1-preview --depth 1 https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu.git
 cd huawei-qingyun-l420-ubuntu
 ./installer/build \
   "$HOME/Downloads/ubuntu-26.04.1-desktop-arm64.iso" \
@@ -39,7 +39,7 @@ cd huawei-qingyun-l420-ubuntu
 
 ~~~bash
 cd "$HOME/L420-USB-26"
-sha256sum -c L420-Ubuntu-26.04.1-v0.2.0-preview.img.sha256
+sha256sum -c L420-Ubuntu-26.04.1-v0.2.1-preview.img.sha256
 ~~~
 
 校验成功后，用 GNOME「磁盘」选择 **8 GB 以上、可清空的 U 盘**，再次核对型号和容量。在磁盘菜单选「恢复磁盘映像」，选择 `.img` 文件，确认写入，结束后安全弹出。原 U 盘上的数据会丢失。不能把镜像当普通文件复制到 U 盘。镜像只使用前 4 GiB，交给他人前请确保余下空间没有自己的旧数据。

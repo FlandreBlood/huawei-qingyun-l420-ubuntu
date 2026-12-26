@@ -10,7 +10,7 @@ Out-of-tree drivers and kernel patches for the Huawei QingYun L420. Tested on on
 
 ## 安装 Ubuntu 到另一台 L420
 
-**[制作安装 U 盘](docs/installer.md) · [v0.2.0-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.0-preview)**
+**[制作安装 U 盘](docs/installer.md) · [v0.2.1-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.1-preview)**
 
 仅支持 KLVV-W5821D 的原厂 512 GB 五分区布局。准备两张指定 ISO 即可在 Linux 上制作，无需编译。先只读检查，确认后在原 DATA 分区新建 32 GiB 的 Ubuntu 根文件，保留原系统和启动项。新用户默认中文桌面、英文目录及 WowType 输入法。
 
