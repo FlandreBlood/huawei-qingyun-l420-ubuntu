@@ -10,11 +10,11 @@ Out-of-tree drivers and kernel patches for the Huawei QingYun L420. Tested on on
 
 ## 安装 Ubuntu 到另一台 L420
 
-**[制作安装 U 盘](docs/installer.md) · [v0.3.0-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.3.0-preview)**
+**[制作安装 U 盘](docs/installer.md) · [v0.3.1-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.3.1-preview)**
 
 仅支持 **KLVV-W5821D、512 GB、原厂五分区**。用两张指定 ISO 在 Linux 上制作安装盘，无需编译。默认第一项只读检查。第二项在 DATA 上保留原系统并安装 32 GiB Ubuntu。**第三项删除原系统、恢复和数据分区**，保留 EFI、启动分区和板级固件，建立约 474.16 GiB 的 Ubuntu 根分区。用户在现场创建账号并确认清盘。
 
-公开构建版的全盘模式包含内屏、热键、触摸板、背光、电池、摄像头、板载以太网、Wi-Fi 和蓝牙启动流程。简体中文桌面使用英文目录和 WowType。**扩展版需要另备本地组件**，增加音频、指纹、Mali 和 Firefox。公开附件不含整盘镜像、厂商二进制、未发布的扩展模块或个人配置。
+公开构建版的全盘模式包含内屏、热键、触摸板、背光、电池、摄像头、板载以太网、Wi-Fi 和蓝牙启动流程。简体中文桌面使用英文目录和 WowType。**扩展版需要另备本地组件**，增加音频、指纹、蓝牙 RFCOMM、Mali 和 Firefox。公开附件不含整盘镜像、厂商二进制、未发布的扩展模块或个人配置。
 
 已做 ARM64 虚拟安装测试。原型机已运行内置 Ubuntu，但第二台原厂机器的完整安装、冷启动和驱动验收仍待实测。请先阅读[验证范围](docs/validation.md)。
 

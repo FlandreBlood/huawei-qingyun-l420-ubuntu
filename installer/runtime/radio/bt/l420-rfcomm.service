@@ -1,0 +1,16 @@
+[Unit]
+Description=L420 Bluetooth RFCOMM sockets for hands-free audio
+ConditionKernelVersion=6.18.68-l420-rc21
+ConditionKernelCommandLine=l420.rc1=1
+ConditionKernelCommandLine=!l420.basic=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionPathExists=/sys/module/bluetooth
+ConditionPathExists=!/sys/module/rfcomm
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/l420-rfcomm
+ExecStartPre=/usr/bin/sha256sum --quiet -c modules.sha
+ExecStart=/usr/sbin/insmod ./rfcomm.ko
+RemainAfterExit=yes

@@ -70,7 +70,7 @@ echo 'Extracting a clean Ubuntu base with original file ownership...'
 sudo unsquashfs -no-progress -processors 6 -d "$PWD/root" "$PWD/ubuntu.sq"
 sudo mksquashfs "$PWD/root" "$PWD/base.sq" -no-progress -noappend -processors 6 -comp gzip -Xcompression-level 3 -e var/lib/snapd/seed var/lib/snapd/snaps boot usr/lib/modules
 "$src/assemble" "$PWD"
-img=L420-Ubuntu-26.04.1-v0.3.0-preview.img
+img=L420-Ubuntu-26.04.1-v0.3.1-preview.img
 mv usb.img "$out/$img"
 cd "$out"
 sha256sum "$img" >"$img.sha256"

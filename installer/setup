@@ -26,6 +26,12 @@ echo 'SUBSYSTEM=="block", KERNEL=="klstage", ENV{UDISKS_IGNORE}="1"' >/etc/udev/
 echo 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNEL!="card*-*", TAG+="seat", TAG+="master-of-seat", TAG+="uaccess"' >/etc/udev/rules.d/71-l420-vg0.rules
 ln -snf /dev/null "$units/NetworkManager-wait-online.service"
 if [[ ! -d gpu ]];then exit 0;fi
+# Load the ABI-matched RFCOMM module after Bluetooth core and before BlueZ.
+install -d -m755 /usr/local/lib/l420-rfcomm "$units/bluetooth.service.d"
+install -m644 radio/rfcomm.ko /usr/local/lib/l420-rfcomm/
+(cd /usr/local/lib/l420-rfcomm && sha256sum rfcomm.ko >modules.sha)
+install -m644 radio/bt/l420-rfcomm.service "$units/"
+install -m644 radio/bt/71-l420-rfcomm.conf "$units/bluetooth.service.d/"
 dpkg -i packages/*.deb >/run/l420-components.log 2>&1 || { tail -30 /run/l420-components.log;exit 1; }
 test -z "$(dpkg --audit)"
 rm -rf /usr/lib/l420/packages

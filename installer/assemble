@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Internal stage. The public wrapper supplies only pinned media in a private workspace.
 set -euo pipefail
+umask 022
 here=$(cd "$(dirname "$0")";pwd)
 cd "$1"
 m=$PWD/media

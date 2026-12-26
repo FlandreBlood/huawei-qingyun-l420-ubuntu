@@ -31,12 +31,12 @@ class BoardRuntime(unittest.TestCase):
         for line in (ROOT/"components.lock").read_text().splitlines():
             digest, name = line.split()
             self.assertRegex(digest, r"^[a-f0-9]{64}$")
-            self.assertIn(Path(name).parts[0], ("sound","gpu","fp","packages"))
+            self.assertIn(Path(name).parts[0], ("sound","gpu","fp","packages","radio"))
             self.assertNotIn("..", Path(name).parts)
             self.assertNotIn(name,names)
             self.assertNotRegex(name, r"(?i)\.(db|key|cred|log|nmconnection|pem|pcap)$")
             names.add(name)
-        self.assertTrue({"fp/klvv_tee.ko","gpu/mod/panfrost.ko","gpu/pan/egl-test",
+        self.assertTrue({"radio/rfcomm.ko","fp/klvv_tee.ko","gpu/mod/panfrost.ko","gpu/pan/egl-test",
                          "sound/l420_pa.ko","packages/firefox.deb"} <= names)
 
     def test_no_device_state(self):

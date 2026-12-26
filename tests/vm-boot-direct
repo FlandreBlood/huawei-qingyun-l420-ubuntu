@@ -51,6 +51,10 @@ if [[ -d /run/lab10 ]];then
  systemctl is-enabled kl-fp23-bio l420-sound21.path klvv-ff22.socket
  test -x /usr/lib/firefox/firefox-bin
  test -x /usr/local/sbin/l420-enroll
+ (cd /usr/local/lib/l420-rfcomm && sha256sum -c --quiet modules.sha)
+ grep -qx 'Wants=l420-rfcomm.service' /etc/systemd/system/bluetooth.service.d/71-l420-rfcomm.conf
+ test -s /etc/systemd/system/l420-rfcomm.service
+ grep -q 'verify-retry-scan' /usr/local/sbin/l420-fprint.py
  test -z "$(find /var/lib/biometric-auth -type f)"
  /usr/bin/python3 -I -c 'import dbus,gi'
  for app in /usr/bin/fingerprint_daemon /usr/lib/biometric-authentication/{biometric-authenticationd,drivers/gdxfp.so} /vendor/bin/teecd /usr/share/hw-audio/hwaudioservice /run/l420-shell20/pan/egl-test;do

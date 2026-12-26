@@ -8,7 +8,7 @@ See [the installer guide](installer.md) for the exact ISO hashes and command. On
 
 The third entry, `ERASE OS, recovery and DATA`, permanently replaces partitions 3–5 and updates the boot menu after the operator enters `ERASE L420`. It preserves the ESP and boot partition. Only the original five-partition 512 GB KLVV-W5821D layout is eligible. The default checker recognizes an existing direct installation and prevents reinstalling over it.
 
-Direct installations include NetworkManager integration for Ethernet and Hi1105. The optional extended build needs the locally held files listed in `installer/components.lock`. It adds desktop and Firefox rendering, audio and fingerprint setup. The public release omits these binary components, proprietary boot files and firmware. Physical installation on a second laptop remains unverified.
+Direct installations include NetworkManager integration for Ethernet and Hi1105. The optional extended build needs the locally held files listed in `installer/components.lock`. It adds desktop and Firefox rendering, audio, RFCOMM sockets and fingerprint verification with bounded retries for explicit capture-quality feedback. The public release omits these binary components, proprietary boot files and firmware. Physical installation on a second laptop remains unverified.
 
 ## Integration boundaries
 

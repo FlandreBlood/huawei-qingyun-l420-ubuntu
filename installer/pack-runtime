@@ -65,7 +65,7 @@ if not extra:
 for line in (here/"components.lock").read_text().splitlines():
     digest, name = line.split()
     path = Path(name)
-    if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("fp","sound","gpu","packages"):
+    if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("fp","sound","gpu","packages","radio"):
         raise ValueError("bad component path")
     target = rt/path
     take(Path(extra)/path, target)

@@ -1,6 +1,16 @@
 #!/usr/bin/python3 -I
 import dbus, dbus.service as svc, dbus.mainloop.glib, pwd
 from gi.repository import GLib
+from time import monotonic
+
+# Only explicit capture-quality notices are retryable. Do not retry a
+# completed non-match, cancellation, hardware error or stale notification.
+RETRY={
+    'The finger pressing time is too short':'verify-too-fast',
+    'The fingerprint image is too bad, Please press your finger again':'verify-retry-scan',
+    'Please press your finger again':'verify-remove-and-retry',
+}
+
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus=dbus.SystemBus()
 name='net.reactivated.Fprint'
@@ -59,30 +69,85 @@ class Sensor(svc.Object):
         self.check(sender)
         if self.token or which not in ('any',finger):fail('AlreadyInUse')
         self.driver=backend()
-        previous=tuple(self.driver.UpdateStatus(100,timeout=3)[8:10])
+        self.deadline=monotonic()+30
+        self.retries=0
+        self.VerifyFingerSelected(which)
+        self.begin(sender)
+
+    retry_timer=0
+    in_flight=False
+    def begin(self,sender):
         token=self.token=object()
-        def finish(rc):
-            if self.token is not token or self.owner!=sender:return
+        try:
+            before=self.driver.UpdateStatus(100,timeout=2)
+            left=self.deadline-monotonic()
+            if left<=0:
+                self.finish('verify-unknown-error')
+                return
+            self.in_flight=True
+            self.driver.Verify(100,1000,0,timeout=left,
+                reply_handler=lambda rc:self.result(sender,token,before,rc),
+                error_handler=lambda err:self.result(sender,token,before,None))
+        except dbus.DBusException:
+            self.stop()
+            self.finish('verify-unknown-error')
+
+    def finish(self,status):
+        self.token=None
+        print(status,flush=True)
+        self.VerifyStatus(status,True)
+
+    def result(self,sender,token,before,rc):
+        if self.token is not token or self.owner!=sender or not self.in_flight:return
+        if rc is None:
+            self.stop()
+            self.finish('verify-unknown-error')
+            return
+        self.in_flight=False
+        status='verify-unknown-error'
+        try:
+            state=self.driver.UpdateStatus(100,timeout=2)
+            fresh=tuple(state[8:10])>tuple(before[8:10])
+            if rc==0 and state[3]==0 and state[4]==300 and fresh:
+                status='verify-match'
+            elif rc==-1:
+                status='verify-no-match'
+            elif rc==-2:
+                message,sec,usec=self.driver.GetNotifyMesg(100,timeout=2)
+                if message=='Fingerprint identify failed':
+                    status='verify-no-match'
+                elif (state[3]==0 and state[4] not in (300,302,303)
+                      and (sec,usec)==tuple(state[10:12])>tuple(before[10:12])
+                      and message in RETRY and self.retries<2
+                      and monotonic()+1 < self.deadline):
+                    self.retries+=1
+                    def restart():
+                        if self.token is token and self.owner==sender:
+                            self.retry_timer=0
+                            self.begin(sender)
+                        return False
+                    self.retry_timer=GLib.timeout_add(350,restart)
+                    print(RETRY[message],flush=True)
+                    self.VerifyStatus(RETRY[message],False)
+                    return
+            if status=='verify-unknown-error':
+                print('Verification stopped: rc=%d device=%d result=%d notify=%d' %
+                      (rc,state[3],state[4],state[5]),flush=True)
+        except (dbus.DBusException,IndexError,TypeError,ValueError):
             status='verify-unknown-error'
-            if rc is None:
-                self.stop()
-            else:
-                self.token=None
-                try:
-                    state=self.driver.UpdateStatus(100,timeout=3)
-                    if rc==0 and state[3]==0 and state[4]==300 and tuple(state[8:10])>previous:
-                        status='verify-match'
-                    elif rc==-1 or (rc==-2 and self.driver.GetNotifyMesg(100,timeout=2)[0]=='Fingerprint identify failed'):
-                        status='verify-no-match'
-                except dbus.DBusException:
-                    pass
-            print(status,flush=True)
-            self.VerifyStatus(status,True)
-        self.driver.Verify(100,1000,0,timeout=35,reply_handler=finish,error_handler=lambda err:finish(None))
+        self.finish(status)
+
     def stop(self):
-        if self.token:
-            self.token=None
-            self.driver.StopOps(100,3,timeout=5,reply_handler=lambda *args:None,error_handler=lambda err:None)
+        self.token=None
+        if self.retry_timer:
+            GLib.source_remove(self.retry_timer)
+            self.retry_timer=0
+        if self.in_flight:
+            self.in_flight=False
+            try:
+                self.driver.StopOps(100,3,timeout=5,reply_handler=lambda *args:None,error_handler=lambda err:None)
+            except dbus.DBusException:
+                pass
     @svc.method(device,'','',sender_keyword='sender')
     def VerifyStop(self,sender=None):
         self.check(sender)
