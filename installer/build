@@ -1,0 +1,64 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build a regular file, never a block device. No running-system inputs.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+if [[ $# != 3 || $EUID == 0 ]];then
+ echo "As a normal user: installer/build Ubuntu.iso Kylin-HW.iso NEW_OUTPUT_DIRECTORY" >&2
+ exit 2
+fi
+for cmd in 7z dpkg-deb sfdisk mkfs.fat mcopy cpio gzip curl sha256sum unsquashfs mksquashfs python3 sudo;do
+ command -v "$cmd" >/dev/null || { echo "Missing: $cmd" >&2;exit 1; }
+done
+src=$(cd "$(dirname "$0")";pwd)
+ubuntu=$(realpath "$1")
+factory=$(realpath "$2")
+[[ -f $ubuntu && -f $factory ]]
+mkdir -m700 -- "$3"
+out=$(realpath "$3")
+cd "$out"
+mkdir -m700 work
+cd work
+mkdir transfer ufs
+ok(){
+ [[ -f $2 && $(sha256sum <"$2"|cut -d' ' -f1) = "$1" ]] || { echo "Wrong SHA256: $2" >&2;exit 1; }
+}
+fetch(){
+ local hash=$1 file=$2 url=$3
+ if [[ -n ${L420_CACHE:-} && -f "$L420_CACHE/${file##*/}" ]];then
+  cp -L "$L420_CACHE/${file##*/}" "$file"
+ else
+  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 -o "$file" "$url"
+ fi
+ ok "$hash" "$file"
+}
+echo 'Checking both source ISOs...'
+ok c54d196489d3c867975fb3bbb72ca52ec2e137456e305481f81096304e4d2517 "$ubuntu"
+ok 2a6fe6a8f7fc88849b013358498586d797ec2c8bb90cf5cce4dc50c0b0a097ac "$factory"
+base=https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download
+deb=l420-driver-kit_0.1.1-1_arm64.deb
+fetch 9dd3bfc03bb6115bc871d3c227cc5e4acebc67604d6ddecd11cfd6acb390978e "$deb" "$base/v0.1.1-preview/$deb"
+fetch 41eb7c225059911f2099873a8f108384b7105771adfbcd7300518b4c42923c3b ufs/kl_ufs_stage.ko "$base/v0.2.0-preview/kl_ufs_stage.ko"
+echo 'Checking offline input method and dependencies...'
+while read -r sha name url;do
+ fetch "$sha" "transfer/$name" "$url"
+done <"$src/packages.lock"
+dpkg-deb -x "$deb" kit
+7z x -ooriginal "$factory" 'casper/vmlinuz' 'EFI/BOOT/*' 'third-party/klvv/hw-kv-conn_2023.12.05_arm64.deb' >/dev/null
+kit/usr/bin/l420-drivers prepare --from original/third-party/klvv/hw-kv-conn_2023.12.05_arm64.deb --out payload
+7z x -so "$ubuntu" casper/minimal.squashfs >ubuntu.sq
+ok 3b98356ba4c8be279429c11a76b75a254db74b446674982bbe8650b29d8d4457 ubuntu.sq
+echo 'Extracting a clean Ubuntu base with original file ownership...'
+sudo unsquashfs -no-progress -processors 6 -d "$PWD/root" "$PWD/ubuntu.sq"
+sudo mksquashfs "$PWD/root" "$PWD/base.sq" -no-progress -noappend -processors 6 -comp gzip -Xcompression-level 3 -e var/lib/snapd/seed var/lib/snapd/snaps boot usr/lib/modules
+"$src/assemble" "$PWD"
+img=L420-Ubuntu-26.04.1-v0.2.0-preview.img
+mv usb.img "$out/$img"
+cd "$out"
+sha256sum "$img" >"$img.sha256"
+sha256sum -c "$img.sha256"
+# Remove only the new builder's private intermediate files. No mounts are used.
+sudo rm -rf --one-file-system -- "$out/work/root"
+rm -rf --one-file-system -- "$out/work"
+echo "Local image: $out/$img"

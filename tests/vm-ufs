@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Arguments: Image, ARM64 static BusyBox, kl_ufs_guest.ko. Creates only sparse, synthetic disks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/ram"/{dev,proc,sys,bin,mnt}
+install -m755 "$2" "$t/ram/bin/busybox"
+cp "$3" "$t/ram/guest.ko"
+cat >"$t/ram/init" <<'END'
+#!/bin/busybox sh
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+stop(){ echo "UFS-FAIL $1"; poweroff -f; }
+for arg in $(cat /proc/cmdline); do
+ case $arg in
+  token=*) token=${arg#*=};;
+  step=*) step=${arg#*=};;
+ esac
+done
+insmod /guest.ko accept_data=1 profile="$token" || stop insmod
+sleep 1
+if [ "$step" = reject ]; then
+ [ ! -e /dev/klstage ] || stop exposed
+else
+ mount -t ext4 /dev/klstage /mnt || stop mount
+ if [ "$step" = first ]; then echo persisted >/mnt/check || stop write; fi
+ [ "$(cat /mnt/check)" = persisted ] || stop persistence
+ sync
+ umount /mnt || stop unmount
+fi
+echo "UFS-PASS $step"
+poweroff -f
+END
+chmod 755 "$t/ram/init"
+(cd "$t/ram";find . -print0|cpio --quiet -0 -o -H newc --owner=0:0) |gzip -1n >"$t/init.gz"
+for n in 3 5;do
+ raw="$t/$n.raw"
+ token=$(python3 -B - "$raw" "$n" <<'PY'
+import sys, subprocess
+sys.path.insert(0, 'tests')
+from test_ufs import fixture,u
+raw=sys.argv[1]
+layout=u.FACTORY if sys.argv[2]=='5' else u.DIRECT
+with open(raw,'xb') as f:
+    f.truncate(u.BLOCK*u.BLOCKS)
+    for idx,data in fixture(layout,20*len(layout)).items():
+        if idx != u.ROOT:
+            f.seek(u.BLOCK*idx)
+            f.write(data)
+start,count=layout[-1]
+subprocess.run(['mke2fs','-q','-F','-t','ext4','-i','131072','-b','4096','-E',
+                f'offset={start*u.BLOCK},nodiscard,lazy_itable_init=1,lazy_journal_init=1',
+                raw,str(count)],check=True,stdout=sys.stderr)
+print(u.from_path(raw,runtime=True))
+PY
+ )
+ for step in reject first second;do
+  key=$token
+  if [[ $step == reject ]];then key=${last:-${token:0:60}00000000000000000000000000000001};fi
+  timeout -k 4 75 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -smp 2 -m 1024 \
+   -nodefaults -display none -serial stdio -monitor none -no-reboot -device virtio-rng-device \
+   -device ufs,id=hba,serial=klvm -drive "file=$raw,if=none,id=cache,format=raw,cache=writeback" \
+   -device ufs-lu,bus=hba,drive=cache,lun=3 -kernel "$1" -initrd "$t/init.gz" \
+   -append "console=ttyAMA0 lab.vm=1 step=$step token=$key panic=-1 loglevel=5" </dev/null >"$t/log" 2>&1 || { tail "$t/log"; exit 1; }
+  grep -a "UFS-PASS $step" "$t/log" || { tail -20 "$t/log";exit 1; }
+  if grep -aqE 'BUG:|WARNING: CPU|Oops:|Kernel panic|I/O error|EXT4-fs error|UFS-FAIL' "$t/log"; then exit 1; fi
+ done
+ last=$token
+ echo "Partition $n verified"
+done

@@ -44,7 +44,7 @@ def header(read, lba, alternate, table):
     return crc, data[56:72], check, raw
 
 
-def inspect(read, block_size, capacity):
+def inspect(read, block_size, capacity, runtime=False):
     require((block_size, capacity) == (BLOCK, BLOCKS*BLOCK), "unsupported disk geometry")
     pc, disk, ac, a = header(read, 1, BLOCKS-1, 2)
     bc, other, _, b = header(read, BLOCKS-1, 1, BLOCKS-5)
@@ -61,19 +61,22 @@ def inspect(read, block_size, capacity):
         first, last, attr = struct.unpack_from("<3Q", entry, 32)
         require(attr == 0, "partition attributes need review")
         rows.append((first, last+1-first))
-    if rows == FACTORY:
+    if rows == FACTORY and not runtime:
         return None
-    require(rows == DIRECT, "unsupported partition boundaries")
-    sb = read(ROOT, 1)[1024:2048]
+    require(rows in (DIRECT, FACTORY), "unsupported partition boundaries")
+    start, count = rows[-1]
+    sb = read(start, 1)[1024:2048]
     require(len(sb) == 1024 and sb[56:58] == b"\x53\xef", "missing ext4 superblock")
     require(struct.unpack_from("<I", sb, 24)[0] == 2, "expected 4096-byte filesystem blocks")
-    require(struct.unpack_from("<I", sb, 4)[0] == COUNT and not any(sb[336:340]),
-            "filesystem must fill partition 3")
+    require(struct.unpack_from("<I", sb, 4)[0] == count and not any(sb[336:340]),
+            "filesystem must fill the final partition")
     require(any(sb[104:120]), "missing filesystem UUID")
+    if runtime:
+        return struct.pack("<BBIII16s16s", 1, len(rows), pc, bc, ac, disk, sb[104:120]).hex()
     return (pc, bc, ac, sb[104:120])
 
 
-def from_path(path):
+def from_path(path, runtime=False):
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
@@ -85,7 +88,7 @@ def from_path(path):
         else:
             require(stat.S_ISREG(info.st_mode), "need a whole disk or raw disk file")
             block_size, capacity = BLOCK, info.st_size
-        return inspect(lambda start, n: os.pread(fd, n*BLOCK, start*BLOCK), block_size, capacity)
+        return inspect(lambda start, n: os.pread(fd, n*BLOCK, start*BLOCK), block_size, capacity, runtime)
     finally:
         os.close(fd)
 
@@ -100,7 +103,7 @@ def render(result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("disk", help="whole 4 KiB-sector device or sparse raw disk file")
-    parser.add_argument("--emit", action="store_true", help="create private/newids.h for an already prepared direct root")
+    parser.add_argument("--emit", action="store_true", help="legacy v0.1.1 only: create private/newids.h for a direct root")
     args = parser.parse_args()
     try:
         result = from_path(args.disk)

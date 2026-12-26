@@ -14,8 +14,8 @@
 #include <scsi/scsi_proto.h>
 #define LIST 0x50
 #ifdef KL_DATA
-#define START_LBA 393472U
-#define EXPOSED 124298752U
+#define START_LBA (d->start_lba)
+#define EXPOSED (d->nblocks)
 #else
 #define START_LBA 0U
 #define EXPOSED BLOCKS
@@ -31,6 +31,7 @@ struct diag {
  void *buf;
  dma_addr_t dma;
  u32 low, high;
+ u32 start_lba, nblocks;
  bool failed;
  struct mutex lock;
  struct gendisk *disk;
@@ -62,7 +63,7 @@ static int submit_slot(struct diag *d,u8 op,u32 lba,unsigned int n)
  case SYNCHRONIZE_CACHE:break;
  case WRITE_10:
 #ifdef KL_DATA
-  if (!n || n>MAX_BLOCKS || lba<START_LBA || lba>124692224U-n) return -EPERM;
+  if (!n || n>MAX_BLOCKS || lba<START_LBA || EXPOSED<n || lba-START_LBA>EXPOSED-n) return -EPERM;
 #endif
 #ifdef KL_WINDOW
   if (lba!=124692320U || n!=32 || !armed) return -EPERM;
@@ -104,7 +105,7 @@ static int submit_slot(struct diag *d,u8 op,u32 lba,unsigned int n)
 #ifdef KL_DATA
  if (out && (op!=WRITE_10 || get_unaligned_be32(rq->sc.cdb+2)!=lba ||
              get_unaligned_be16(rq->sc.cdb+7)!=n || bytes!=n*4096 ||
-             rq->header.lun!=3 || lba<START_LBA || lba>124692224U-n))
+             rq->header.lun!=3 || lba<START_LBA || EXPOSED<n || lba-START_LBA>EXPOSED-n))
   return -EACCES;
 #endif
  dma_wmb();

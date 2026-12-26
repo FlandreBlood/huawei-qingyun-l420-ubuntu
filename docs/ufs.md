@@ -1,42 +1,40 @@
-# UFS 适配边界
+# L420 UFS 存储适配
 
-本驱动在 Linux 启动时接管厂商固件留下的 UFS 状态。控制器状态、队列位置、设备树、逻辑块尺寸、主备 GPT 的 CRC 和 ext4 超级块都要匹配。标准构建不包含 UFS。检查工具只读指定输入，不写磁盘分区表。
+v0.2.0-preview 的 `kl_ufs_stage.ko` 可在同一板型的不同设备间复用。安装时从目标盘生成运行参数，不再将某台机器的 GPT 校验值和文件系统 UUID 编入模块。真机模块仍检查设备树、UFS 控制器、电源和厂商留下的队列位置。在原生 UFS 驱动已占用控制器时不要手动加载。
 
-## 已验证的一种布局
+## 支持范围
 
-仅限 L420 KLVV-W5821D、LUN3、每块 4096 字节、共 124692480 块。下表使用 **4096 字节逻辑块**。某些工具以 512 字节为单位显示扇区，请勿直接套用这些数字执行分区命令。
+只接受 KLVV-W5821D 的 Kirin 9006C、板号 `0x233d93`、LUN3、共 124692480 个 4096 字节逻辑块。下表描述识别规则，请勿据此手工改分区。工具和驱动均检查两份 GPT 的边界、表项、校验和、一致性、类型及最后一个 ext4 的大小与标识。
 
-| GPT 分区 | 起始逻辑块 | 块数 | 用途 |
-| --- | ---: | ---: | --- |
-| 1 | 256 | 131072 | 厂商 EFI，保留目标机原件 |
-| 2 | 131328 | 262144 | GRUB、内核和 initramfs |
-| 3 | 393472 | 124298752 | Ubuntu ext4 根分区 |
+| 分区 | 起始块 | 原厂五分区块数 | 三分区块数 |
+|---|---:|---:|---:|
+| EFI | 256 | 131072 | 131072 |
+| boot | 131328 | 262144 | 262144 |
+| 3 | 393472 | 31077120 | 124298752 |
+| 4 | 31470592 | 13854720 | 无 |
+| 5 | 45325312 | 79366912 | 无 |
 
-内核中的 `/dev/klstage` 映射第三分区，不能从这个设备读到整盘 GPT。EFI、boot、其他 LUN 和固件分区不被该驱动公开。此实现不适配任意容量或分区布局。
+`/dev/klstage` 只映射所选布局的最后一个分区。原厂五分区时由 loop 挂载第五分区里的 Ubuntu 文件。三分区时为已有的第三分区根。**[USB 安装器](installer.md)仅允许原厂五分区**。它拒绝三分区及其他未知布局，不自动改 GPT。
 
 ## 只读检查
 
-在目标机原系统或独立救援环境中，用 lsblk 确定内置盘的类型、容量、逻辑块大小和挂载点。工具的输入必须是整盘或整盘原始文件。不要把当前机器的设备名硬编码到其他机器。
+用 `lsblk -b -o NAME,TYPE,SIZE,LOG-SEC,TRAN,MOUNTPOINT` 核对整盘。在原厂系统或独立救援环境中运行。当前 Ubuntu 的 `/dev/klstage` 是分区视图，不能用作整盘输入。
 
-~~~sh
-lsblk -b -o NAME,TYPE,SIZE,LOG-SEC,TRAN,MOUNTPOINT
-# 设置 DISK 为已核对的整盘路径，未设置时命令会停止
+~~~bash
 sudo python3 -B tools/ufs_profile.py "${DISK:?set the verified whole disk path}"
 ~~~
 
-- FACTORY-LIKE 表示与已知五分区样本的几何布局相同。仅做识别，拒绝生成可写根盘驱动配置。此结果不能证明盘上是何种系统。
-- DIRECT 表示已有三分区布局且根分区几何和超级块检查匹配。仍需另行确认文件系统健康和实际系统内容。
-- STOP 表示缺少必要信息或布局不匹配。不要通过跳过校验或改写 GPT 来消除错误。
+FACTORY-LIKE 仅表示原厂布局匹配，安装前还须检查分区和引导条件。DIRECT 表示根几何匹配。STOP 时请查明原因。`--emit` 仅保留给 v0.1.1 的旧源码，不适用于新模块。
 
-## 给已准备好的目标盘构建模块
+## 构建和验证
 
-仅适用于**已有**匹配布局和独立 ext4 根分区的开发者。工具不创建该布局。可对目标的本地离线原始文件生成配置。`--emit` 只在当前源码副本的 private 目录创建一个本机专用文件，拒绝覆盖。为每台机器使用独立的本地工作目录。
-
-~~~sh
-python3 -B tools/ufs_profile.py "${RAW_DISK:?set path to a local whole-disk file}" --emit
+~~~bash
 make ufs
+make test
+tests/vm-ufs /path/to/Image /path/to/arm64-static-busybox drivers/ufs/kl_ufs_guest.ko
+tests/vm-loop /path/to/Image /path/to/arm64-static-busybox drivers/ufs/kl_ufs_guest.ko
 ~~~
 
-`drivers/ufs/kl_ufs_stage.ko` 面向真机，`kl_ufs_guest.ko` 仅供 QEMU。生成的头文件和模块含设备专用标识，切勿上传。只在已审核的早期启动环境中使用，不能在原生内核已管理控制器时抢占设备。
+使用相同 ABI 的配套内核输出。模拟测试需要支持 UFS 的 QEMU、fakeroot、e2fsprogs 及支持稀疏文件的本地文件系统。`kl_ufs_guest.ko` 仅绑定 QEMU 虚拟控制器。两种布局各验证错误身份拒绝、首次写入、第二次启动回读。loop 测试复用实际挂载和切根逻辑，跳过显示和外设初始化。
 
-目标机还需独立构建 initramfs，早期装入匹配模块，在挂载前验证目标根文件系统及其身份，再切换至系统 init。GRUB 需要引用目标机自己的 boot UUID。换盘、重建文件系统或更改分区表后，驱动和启动配置必须配套重建。仓库不含自动分区、格式化、写引导或自动挂载根分区的安装程序。
+运行参数由 `tools/ufs_profile.py` 的 `from_path(..., runtime=True)` 本地生成。46 字节小端结构包含版本、分区号、主表头 CRC、备表头 CRC、分区数组 CRC、磁盘 GUID 原始字节和 ext4 UUID。内核要求 `accept_data=1` 且 `profile` 完全匹配。CRC 和 ID 校验用于防止选错盘，无法认证恶意篡改的介质。不要公开已安装机器的 GRUB 参数、原始磁盘或本地标识。

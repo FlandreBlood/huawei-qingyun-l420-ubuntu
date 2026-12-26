@@ -8,11 +8,19 @@ Out-of-tree drivers and kernel patches for the Huawei QingYun L420. Tested on on
 
 > 已在一台 KLVV-W5821D 上从内置盘启动 GNOME 并完成指纹登录。完整实机环境还使用了目标机固件、板级校准、厂商服务和专用 initramfs。预编译包还需集成到目标机的启动环境中，不能直接刷机。L460、其他 SKU 和不同容量的 UFS 尚未验证。
 
+## 安装 Ubuntu 到另一台 L420
+
+**[制作安装 U 盘](docs/installer.md) · [v0.2.0-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.0-preview)**
+
+仅支持 KLVV-W5821D 的原厂 512 GB 五分区布局。准备两张指定 ISO 即可在 Linux 上制作，无需编译。先只读检查，确认后在原 DATA 分区新建 32 GiB 的 Ubuntu 根文件，保留原系统和启动项。新用户默认中文桌面、英文目录及 WowType 输入法。
+
+新安装流程完成了 ARM64 模拟测试，尚缺另一台原厂机器的实测。桌面使用软件渲染，联网请备 USB 网卡或手机共享。指纹、无线和音频等原型机功能尚未全部集成。公开下载不含原厂引导、专有固件或个人系统副本。
+
 ## 免编译下载
 
 **[下载 ARM64 驱动包 .deb](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download/v0.1.1-preview/l420-driver-kit_0.1.1-1_arm64.deb)** · [校验文件与源码](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.1.1-preview) · **[使用说明](docs/prebuilt.md)**
 
-驱动包提供配套内核、内核模块、38 个板级驱动和 Hi1105 通用表。配合原机 `/vendor` 目录或麒麟华为专版里的无线安装包，可以在本地生成驱动目录。安装 `.deb` 只放置文件和检查工具，不会切换内核或改写引导。UFS 和桌面服务仍需单独适配。
+驱动包提供配套内核、内核模块、38 个板级驱动和 Hi1105 通用表。配合原机 `/vendor` 目录或麒麟华为专版里的无线安装包，可以在本地生成驱动目录。安装 `.deb` 只放置文件和检查工具，不会切换内核或改写引导。独立使用该包时仍需单独集成 UFS 和桌面服务。
 
 ~~~sh
 # 在 ARM64 目标机上下载并按说明校验后执行
@@ -46,7 +54,7 @@ make probe
 | 电源 | 电池、充放电状态 | [EC 和背光](drivers/display)，休眠和长期续航待测 |
 | 指纹 | 原厂录入记录可用于登录和锁屏解锁 | [硬件传输层](drivers/fingerprint)，需匹配的 TEE、HAL 和桌面认证服务 |
 | 音频和摄像头 | 参考机上验证过扬声器、麦克风和摄像头 | [音频时钟和供电](drivers/audio)，未发布完整音频栈 |
-| UFS | 独立 ext4 根分区冷启动、写入和回读 | [单独构建](docs/ufs.md)，需本机配置 |
+| UFS | 独立 ext4 根分区冷启动、写入和回读 | [运行时校验](docs/ufs.md)，可复用同一模块 |
 | V600 | 未完成视频硬件解码 | GPU 合成成功不能证明 4K 视频硬解 |
 
 ## 构建

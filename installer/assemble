@@ -1,0 +1,50 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Internal stage. The public wrapper supplies only pinned media in a private workspace.
+set -euo pipefail
+here=$(cd "$(dirname "$0")";pwd)
+cd "$1"
+m=$PWD/media
+mkdir "$m" "$m"/{casper,EFI,EFI/BOOT,EFI/kylin,boot,boot/grub,debs}
+cp original/EFI/BOOT/{BOOT.EFI,BOOTAA64.EFI,grubaa64.efi} "$m/EFI/BOOT/"
+for path in . EFI/BOOT EFI/kylin boot/grub; do cp "$here/menu.cfg" "$m/$path/grub.cfg";done
+cp original/casper/vmlinuz "$m/casper/"
+cp -L --reflink=auto base.sq "$m/"
+cp payload/boot/Image "$m/"
+cp "$here"/{profile,config,fcitx5.conf,input.env,packages.lock,install.py,target} "$here"/../tools/{probe.py,ufs_profile.py} "$m/"
+while read -r sha name url; do
+ printf '%s  transfer/%s\n' "$sha" "$name" |sha256sum --quiet -c -
+ cp -L "transfer/$name" "$m/debs/"
+done <"$m/packages.lock"
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1767225600 \
+ --transform='s,^lib/modules,usr/lib/modules,' -cf "$m/drivers.tar" -C payload lib/modules vendor
+initramfs(){
+ local r=$1
+ (cd "$r";find . -exec touch -h -d @1767225600 {} +;find . -print0|LC_ALL=C sort -z|cpio --quiet --reproducible -0 -o -H newc --owner=0:0)|gzip -1n >"$2"
+}
+for stage in usb root;do
+ dir=$PWD/ram-$stage
+ mkdir -p "$dir"/{dev,sys,proc,bin,base,run,newroot}
+ install -m755 root/usr/bin/busybox "$dir/bin/"
+ install -m755 "$here/$stage-init" "$dir/init"
+done
+for mod in l420_edp l420_vg0_edp l420_bus hid-multitouch i2c-hid l420_pins l420_dw6 l420_pins7 l420_dw7 l420_hid backlight l420_bl l420_ec l420_keys fuse;do
+ mapfile -t paths < <(find payload/lib/modules -name "$mod.ko")
+ [[ ${#paths[@]} = 1 ]]
+ cp "${paths[0]}" ram-root/
+done
+cp ufs/kl_ufs_stage.ko ram-root/
+initramfs ram-root "$m/initrd.gz"
+(cd "$m";find . -type f ! -name 'l420.sha' -print0 |LC_ALL=C sort -z |xargs -0 sha256sum >l420.sha)
+printf '%s  /run/media/l420.sha\n' "$(sha256sum "$m/l420.sha"|cut -d' ' -f1)" >ram-usb/manifest
+initramfs ram-usb "$m/casper/initrd.lz"
+truncate -s 4G usb.img
+printf 'label: dos\nstart=2048,type=ef,bootable\n' |sfdisk --no-tell-kernel usb.img >/dev/null
+mkfs.fat -F32 -h 2048 --offset=2048 -n L420KIT usb.img >/dev/null
+mcopy -s -i usb.img@@1048576 "$m"/* ::/
+mkdir check-fat
+mcopy -s -i usb.img@@1048576 '::*' check-fat/
+(cd check-fat;sha256sum --quiet -c l420.sha)
+cmp check-fat/casper/initrd.lz "$m/casper/initrd.lz"
+cmp check-fat/l420.sha "$m/l420.sha"
+echo "PASS FAT32 read-back"

@@ -1,0 +1,63 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Exercise the installed initramfs loop/move/switch_root path on a synthetic UFS LU.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/ram"/{dev,proc,sys,bin,run,newroot} "$t/fs"/{dev,sys,proc,bin,run,sbin,usr/lib/systemd} "$t/data/.l420-ubuntu26"
+install -m755 "$2" "$t/ram/bin/busybox"
+install -m755 "$2" "$t/fs/bin/busybox"
+cp "$3" "$t/ram/kl_ufs_stage.ko"
+cat >"$t/fs/sbin/init" <<'END'
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+grep -q '/dev/loop0 / ext4' /proc/mounts && grep -q '/dev/klstage /run/l420/data ext4' /proc/mounts &&
+ if [ -f /attempt ];then echo LOOP-SECOND-PASS;else echo test >/attempt && echo LOOP-FIRST-PASS;fi
+sync
+mount -o remount,ro /
+sync
+poweroff -f
+END
+chmod +x "$t/fs/sbin/init"
+cp "$t/fs/sbin/init" "$t/fs/usr/lib/systemd/systemd"
+sed 's@/sys/module/kl_ufs_stage@/sys/module/kl_ufs_guest@g; /^if grep -q /,/^for m in .*do$/d; /insmod "\/\$m.ko"/,+1d; s@while :;do sleep 60;done@poweroff -f@' \
+    installer/root-init >"$t/ram/init"
+chmod +x "$t/ram/init"
+sh -n "$t/ram/init"
+(cd "$t/ram";find . -print0|cpio --quiet -0 -o -H newc --owner=0:0)|gzip -1n >"$t/init.gz"
+img=$t/data/.l420-ubuntu26/root.ext4
+truncate -s 32G "$img"
+chmod 600 "$img"
+mke2fs -q -F -t ext4 -b4096 -d "$t/fs" "$img"
+rootid=$(blkid -p -s UUID -o value "$img"|tr -d -)
+# fakeroot makes the image file root-owned in the outer filesystem only.
+raw=$t/disk.raw
+token=$(python3 -B - "$raw" "$t/data" <<'PY'
+import sys, subprocess
+sys.path.insert(0, 'tests')
+from test_ufs import fixture,u
+raw=sys.argv[1]
+with open(raw,'xb') as f:
+    f.truncate(u.BLOCK*u.BLOCKS)
+    for idx,data in fixture(u.FACTORY,51).items():
+        if idx != u.ROOT:
+            f.seek(u.BLOCK*idx)
+            f.write(data)
+start,count=u.FACTORY[-1]
+subprocess.run(['fakeroot','mke2fs','-q','-F','-t','ext4','-i','131072','-b','4096','-E',
+                f'offset={start*u.BLOCK},nodiscard,lazy_itable_init=1,lazy_journal_init=1',
+                '-d',sys.argv[2],raw,str(count)],check=True,stdout=sys.stderr)
+print(u.from_path(raw,runtime=True))
+PY
+)
+for step in FIRST SECOND;do
+ timeout -k 4 85 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -smp 2 -m 1024 \
+  -nodefaults -display none -serial stdio -monitor none -no-reboot -device virtio-rng-device \
+  -device ufs,id=hba,serial=klvm -drive "file=$raw,if=none,id=cache,format=raw,cache=writeback" \
+  -device ufs-lu,bus=hba,drive=cache,lun=3 -kernel "$1" -initrd "$t/init.gz" \
+  -append "console=ttyAMA0 lab.vm=1 l420.volume=$token l420.rootid=$rootid panic=-1 loglevel=5" </dev/null >"$t/log" 2>&1 || { tail "$t/log";exit 1; }
+ grep -a "LOOP-$step-PASS" "$t/log" || { tail -20 "$t/log";exit 1; }
+ if grep -aqE 'BUG:|WARNING: CPU|Oops:|Kernel panic|I/O error|EXT4-fs error|L420 STOP' "$t/log";then exit 1;fi
+done

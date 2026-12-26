@@ -1,0 +1,64 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Executed *only* within the newly created ext4 file.
+set -euo pipefail
+export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive HOME=/root
+[[ -f /run/l420-new-root && -d /run/media && ! -s /etc/machine-id ]]
+[[ ! -e /usr/sbin/policy-rc.d ]]
+test "$(dpkg --print-architecture)" = arm64
+printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d
+chmod 755 /usr/sbin/policy-rc.d
+trap 'rm -f /usr/sbin/policy-rc.d' EXIT
+# Use only the packages explicitly listed in the authenticated manifest.
+debs=()
+while read -r hash name url;do
+ debs+=("/run/media/debs/$name")
+done < /run/media/packages.lock
+dpkg -i "${debs[@]}" >/run/l420-dpkg.log 2>&1 || { tail -20 /run/l420-dpkg.log; exit 1; }
+test -z "$(dpkg --audit)"
+rm -f /etc/apt/sources.list.d/cdrom.sources
+sed -i 's|^URIs: .*|URIs: https://ports.ubuntu.com/ubuntu-ports/|' /etc/apt/sources.list.d/ubuntu.sources
+printf 'l420-ubuntu\n' >/etc/hostname
+printf '127.0.1.1 l420-ubuntu\n' >>/etc/hosts
+printf '/dev/loop0 / ext4 defaults,noatime,errors=remount-ro 0 0\n' >/etc/fstab
+printf 'LANG=zh_CN.UTF-8\nLANGUAGE=zh_CN:zh:en\n' >/etc/locale.conf
+sed -i 's/^# zh_CN.UTF-8 UTF-8$/zh_CN.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen zh_CN.UTF-8 >/dev/null
+locale -a | grep -qi '^zh_CN.utf8$'
+u=/etc/skel/.config/systemd/user/org.freedesktop.IBus.session.GNOME.service.d
+install -d /etc/skel/.config/fcitx5 /etc/skel/.config/environment.d "$u"
+install -m644 /run/media/fcitx5.conf "$u/80-l420.conf"
+install -m644 /run/media/input.env /etc/skel/.config/environment.d/90-l420-input.conf
+install -m644 /run/media/{profile,config} /etc/skel/.config/fcitx5/
+printf 'run_im fcitx5\n' >/etc/skel/.xinputrc
+printf 'zh_CN\n' >/etc/skel/.config/user-dirs.locale
+for pair in DESKTOP:Desktop DOWNLOAD:Downloads TEMPLATES:Templates PUBLICSHARE:Public DOCUMENTS:Documents MUSIC:Music PICTURES:Pictures VIDEOS:Videos; do
+ mkdir -p "/etc/skel/${pair#*:}"
+ printf 'XDG_%s_DIR="$HOME/%s"\n' "${pair%:*}" "${pair#*:}"
+done >/etc/skel/.config/user-dirs.dirs
+# No Snap seed, unattended telemetry, or remote login on this preview kernel.
+for d in system user; do
+ dir=/etc/systemd/$d
+ mkdir -p "$dir"
+ for unit in "$dir"/snap*.mount /usr/lib/systemd/"$d"/snap*.{service,socket,timer} /usr/lib/systemd/"$d"/ubuntu-insights*.{timer,service}; do
+  [[ -f $unit ]] || continue
+  ln -snf /dev/null "$dir/${unit##*/}"
+ done
+done
+for unit in ssh.socket ssh.service snap.prompting-client.daemon.service;do
+ ln -snf /dev/null "/etc/systemd/system/$unit"
+done
+ln -snf /dev/null /etc/systemd/user/snap.prompting-client.daemon.service
+ln -snf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
+printf '\nLIBGL_ALWAYS_SOFTWARE=1\nMUTTER_DEBUG_FORCE_KMS_MODE=simple\n' >>/etc/environment
+mkdir -p /etc/systemd/system/gdm.service.d
+printf '[Service]\nEnvironment=LIBGL_ALWAYS_SOFTWARE=1 MUTTER_DEBUG_FORCE_KMS_MODE=simple\n' >/etc/systemd/system/gdm.service.d/l420.conf
+test -x /usr/bin/gnome-shell
+test -f /usr/lib/aarch64-linux-gnu/fcitx5/libwowtype.so
+test -z "$(find /etc/ssh -name 'ssh_host_*' 2>/dev/null || :)"
+test -z "$(find /etc/NetworkManager/system-connections -type f 2>/dev/null || :)"
+useradd -m -s /bin/bash -G sudo,adm,plugdev "$1"
+passwd -l root >/dev/null
+: >/etc/machine-id
+rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
+ln -s /etc/machine-id /var/lib/dbus/machine-id

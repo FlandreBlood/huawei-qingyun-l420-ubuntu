@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Offline, additive install. Runs from a verified, read-only USB in early boot."""
+import contextlib
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import termios
+import uuid
+
+MEDIA = Path("/run/media")
+sys.path.insert(0, str(MEDIA))
+import probe
+import ufs_profile as u
+from ufs_profile import require
+
+BOOT = Path("/run/boot")
+DATA = Path("/run/data")
+DEST = Path("/run/target")
+BOOTDIR = BOOT / "l420-ubuntu26"
+MENU = BOOT / "grub/custom.cfg"
+FOLDER = DATA / ".l420-ubuntu26"
+IMAGE = FOLDER / "root.ext4"
+SIZE = 32 << 30
+FLAGS = ("rdinit=/init console=tty0 initcall_blacklist=sysfb_init,efi_rtc_driver_init "
+         "loglevel=4 efi_pstore.pstore_disable=1 pstore.backend=ramoops maxcpus=8 "
+         "cpuidle.off=1 clk_ignore_unused pd_ignore_unused l420.wdclk=1 l420.wdearly=1 "
+         "usbcore.autosuspend=-1 net.ifnames=0 systemd.gpt_auto=0 iommu.strict=1 "
+         "iommu.passthrough=0")
+
+
+def run(*args, **kw):
+    return subprocess.run(args, check=True, **kw)
+
+
+def output(*args):
+    return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def identify():
+    require(all(probe.check().values()), "board or SoC mismatch")
+    disks = []
+    for disk in Path("/sys/block").glob("sd*"):
+        path = (disk / "device").resolve()
+        if ("f8300000.ufs" in path.parts and re.fullmatch(r"\d+:\d+:\d+:3", path.name)
+                and not any(p.startswith("usb") for p in path.parts)
+                and (disk / "removable").read_text().strip() == "0"):
+            disks.append(Path("/dev") / disk.name)
+    require(len(disks) == 1, "expected one internal UFS LUN3")
+    return disks[0]
+
+
+def power():
+    return any(probe.read(p / "type").strip() in (b"Mains", b"USB", b"USB_C", b"USB_PD")
+               and probe.read(p / "online").strip() == b"1"
+               for p in Path("/sys/class/power_supply").iterdir())
+
+
+def blk(dev, key):
+    return output("blkid", "-p", "-s", key, "-o", "value", dev)
+
+
+def inspect(dev):
+    token = u.from_path(dev, runtime=True)
+    require(token.startswith("0105"), "only the original five-partition layout is accepted")
+    mounts = {s.split()[2] for s in Path("/proc/self/mountinfo").read_text().splitlines()}
+    for n, (start, blocks) in enumerate(u.FACTORY, 1):
+        node = Path(str(dev) + str(n))
+        sysdir = Path("/sys/class/block") / node.name
+        require(node.is_block_device() and (sysdir / "dev").read_text().strip() not in mounts
+                and not any((sysdir / "holders").iterdir())
+                and int((sysdir / "start").read_text()) == start * 8
+                and int((sysdir / "size").read_text()) == blocks * 8, "partition busy or changed")
+        if n in (2, 5):
+            require(blk(node, "TYPE") == "ext4", "expected ext4 for /boot and DATA")
+            with node.open("rb") as f:
+                f.seek(1024)
+                sb = f.read(1024)
+            require(int.from_bytes(sb[58:60], "little") == 1 and not sb[96] & 4,
+                    "unclean ext4, shut down the factory OS normally first")
+            run("e2fsck", "-n", node, stdout=subprocess.DEVNULL)
+    require(str(dev) not in Path("/proc/swaps").read_text(), "swap in use")
+    return token
+
+
+@contextlib.contextmanager
+def mounted(src, dest, options, bind=False):
+    dest.mkdir(parents=True, exist_ok=True)
+    if bind:
+        run("mount", "--bind", src, dest)
+    else:
+        run("mount", "-t", "ext4", "-o", options, src, dest)
+    try:
+        yield
+    finally:
+        run("umount", dest)
+
+
+def room(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+
+def free_paths():
+    grub = BOOT / "grub"
+    cfg = grub / "grub.cfg"
+    require(grub.is_dir() and not grub.is_symlink() and cfg.is_file() and not cfg.is_symlink()
+            and cfg.stat().st_size < 2**20 and b"custom.cfg" in cfg.read_bytes(),
+            "factory GRUB has no supported custom.cfg hook")
+    for p in (MENU, BOOTDIR, FOLDER):
+        require(not os.path.lexists(p), f"{p.name} exists, refusing to overwrite")
+    require(room(BOOT) >= 128 << 20 and room(DATA) >= SIZE + (4 << 30),
+            "need 128 MiB on boot and 36 GiB on DATA")
+
+
+def prompt_secret():
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    attrs = termios.tcgetattr(fd)
+    attrs[3] &= ~(termios.ECHO | termios.ECHONL)
+    termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)
+    try:
+        value = input("New password (hidden, US keyboard): ")
+        require(10 <= len(value) <= 128 and value.isascii() and value.isprintable()
+                and ":" not in value and input("\nRepeat password: ") == value,
+                "password mismatch, colon or length outside 10..128")
+        return value
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+        print()
+
+
+def menu(boot_id, token, rootid):
+    require(re.fullmatch("0105[0-9a-f]{88}", token), "bad profile")
+    return f"""if [ -f $prefix/../l420-ubuntu26/Image -a -f $prefix/../l420-ubuntu26/initrd.gz ]; then
+  set timeout_style=menu
+  set timeout=12
+  set default=l420-ubuntu26
+  menuentry 'Ubuntu 26.04 LTS - L420 (32 GiB)' --id l420-ubuntu26 {{
+    search --no-floppy --fs-uuid --set=root {uuid.UUID(boot_id)}
+    linux /l420-ubuntu26/Image {FLAGS} l420.volume={token} l420.rootid={uuid.UUID(rootid).hex}
+    initrd /l420-ubuntu26/initrd.gz
+  }}
+fi
+"""
+
+
+def populate(user, password):
+    print("Copying a fresh Ubuntu desktop. Keep power connected.")
+    run("rsync", "-aHAXx", "--numeric-ids",
+        *("--exclude=/" + x for x in ("dev", "sys", "proc", "run", "tmp", "mnt", "media")),
+        "/", str(DEST) + "/")
+    for d in ("dev", "sys", "proc", "run", "tmp", "mnt", "media", "boot"):
+        (DEST / d).mkdir(exist_ok=True)
+    (DEST / "tmp").chmod(0o1777)
+    run("tar", "--numeric-owner", "-xf", MEDIA / "drivers.tar", "-C", DEST)
+    print("Configuring Chinese desktop, input method and local account...")
+    with contextlib.ExitStack() as s:
+        for d in ("dev", "sys", "proc", "run/media"):
+            s.enter_context(mounted("/" + d, DEST / d, "", True))
+        (DEST / "run/l420-new-root").touch(exist_ok=False)
+        run("chroot", DEST, "/bin/bash", "/run/media/target", user)
+        run("chroot", DEST, "chpasswd", input=f"{user}:{password}\n".encode())
+    (DEST / "run/l420-new-root").unlink()
+    (DEST / "run/l420-dpkg.log").unlink(missing_ok=True)
+    require(not (DEST / "etc/machine-id").read_bytes(), "machine-id not reset")
+    for name in ("usr/bin/gnome-shell", "usr/lib/systemd/systemd",
+                 "usr/lib/aarch64-linux-gnu/fcitx5/libwowtype.so",
+                 "home/" + user + "/.config/user-dirs.dirs"):
+        require((DEST / name).is_file(), "incomplete target")
+    os.sync()
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").digest()
+
+
+def install(dev, token, user, password):
+    require(identify() == dev and inspect(dev) == token and power(), "device or power changed")
+    boot = str(dev) + "2"
+    data = str(dev) + "5"
+    boot_id = blk(boot, "UUID")
+    opts = "rw,noatime,nodev,nosuid,noexec"
+    with mounted(boot, BOOT, opts), mounted(data, DATA, opts):
+        free_paths()
+        FOLDER.mkdir(mode=0o700)
+        with IMAGE.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            os.posix_fallocate(f.fileno(), 0, SIZE)
+            os.fsync(f.fileno())
+        loop = output("losetup", "--find", "--show", "--nooverlap", IMAGE)
+        try:
+            require(re.fullmatch(r"/dev/loop[1-9][0-9]*", loop) and
+                    int(output("blockdev", "--getsize64", loop)) == SIZE and
+                    Path("/sys/block", Path(loop).name, "loop/backing_file").read_text().strip() == str(IMAGE),
+                    "loop backing file mismatch")
+            run("mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard", "-L", "L420Ubuntu", loop)
+            rootid = blk(loop, "UUID")
+            with mounted(loop, DEST, "rw,noatime"):
+                populate(user, password)
+            print("Checking the new filesystem...")
+            run("e2fsck", "-fn", loop)
+        finally:
+            run("losetup", "-d", loop)
+        require(power() and u.from_path(dev, runtime=True) == token, "power or identity changed")
+        BOOTDIR.mkdir(mode=0o700)
+        for name in ("Image", "initrd.gz"):
+            shutil.copyfile(MEDIA / name, BOOTDIR / name)
+        draft = BOOTDIR / "menu"
+        draft.write_text(menu(boot_id, token, rootid))
+        draft.chmod(0o600)
+        os.sync()
+    with mounted(boot, BOOT, opts):
+        for name in ("Image", "initrd.gz"):
+            require(digest(MEDIA / name) == digest(BOOTDIR / name), "boot file verification")
+        require(draft.read_text() == menu(boot_id, token, rootid), "menu verification")
+        os.link(draft, MENU)  # atomic, fails on any existing name
+        os.sync()
+    print("INSTALL COMPLETE. Power off, remove USB and boot Ubuntu. Original GRUB entries retained.")
+
+
+def main():
+    require(os.geteuid() == 0 and os.getppid() == 1 and
+            output("findmnt", "-no", "FSTYPE", "--target", "/") == "squashfs",
+            "must boot the L420 installer")
+    dev = identify()
+    token = inspect(dev)
+    print("PASS board + dual GPT + factory ext4")
+    with mounted(str(dev) + "2", BOOT, "ro,noload,nodev,nosuid,noexec"), \
+            mounted(str(dev) + "5", DATA, "ro,noload,nodev,nosuid,noexec"):
+        free_paths()
+    print("PASS boot hook and free space. No disk writes yet.")
+    if "l420.mode=install" not in Path("/proc/cmdline").read_text().split():
+        print("CHECK ONLY. No changes. AC power detected:", power())
+        return
+    require(power(), "connect the charger before installing")
+    print("Adds a 32 GiB Ubuntu file to internal DATA and a default entry to /boot/grub.")
+    print("No repartitioning. Back up important files first. Keep AC and USB connected.")
+    user = input("New username (lowercase, US keyboard): ")
+    require(re.fullmatch("[a-z][a-z0-9_-]{0,30}", user) and not any(
+        line.startswith(user + ":") for db in ("/etc/passwd", "/etc/group")
+        for line in Path(db).read_text().splitlines()), "invalid or reserved username")
+    password = prompt_secret()
+    if input("Type INSTALL L420 to proceed: ") != "INSTALL L420":
+        print("Cancelled. Nothing written.")
+        return
+    install(dev, token, user, password)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, EOFError, KeyboardInterrupt) as exc:
+        print("STOP:", exc)
+        sys.exit(1)

@@ -14,3 +14,7 @@ New project code is available under [GPL-2.0-only](LICENSE) unless a file specif
 ## Binary releases
 
 The Linux source tarball, this project's source archive (including configuration, patches and build scripts) and checksums are available together at [v0.1.1-preview](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.1.1-preview). The build instructions are in `docs/prebuilt.md`. Kernel files retain their upstream licensing. The firmware importer reads only user-supplied local inputs. Vendor firmware and user-space binaries are not distributed here.
+
+## Offline installer
+
+The v0.2.0-preview UFS module uses the same Linux source and kernel configuration. Its driver sources are under `drivers/ufs`. The installer extracts OEM EFI, the temporary installation kernel and six firmware/configuration files from local media. These components and the assembled image are excluded from the public release. The [package list](installer/packages.lock) pins Ubuntu ports downloads and [WowType](https://github.com/Gloridust/WowType/releases/tag/v0.7.19) by SHA-256. Third-party software remains subject to its respective terms. No vendor binaries are needed for the synthetic UFS tests.

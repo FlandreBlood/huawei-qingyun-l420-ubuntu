@@ -41,6 +41,23 @@ class ProfileTests(unittest.TestCase):
     def test_original_layout_never_emits(self):
         self.assertIsNone(check(fixture(u.FACTORY)))
 
+    def test_runtime_profiles(self):
+        profiles = set()
+        for layout in (u.FACTORY, u.DIRECT):
+            for salt in (13, 93):
+                data = fixture(layout, salt)
+                start, count = layout[-1]
+                data[start] = data[u.ROOT].copy()
+                struct.pack_into("<I", data[start], 1028, count)
+                result = u.inspect(lambda a, n: data[a], 4096, u.BLOCKS*4096, runtime=True)
+                self.assertEqual(len(result), 92)
+                self.assertEqual(bytes.fromhex(result)[:2], bytes([1, len(layout)]))
+                profiles.add(result)
+                data[start][1028] ^= 1
+                with self.assertRaises(ValueError):
+                    u.inspect(lambda a, n: data[a], 4096, u.BLOCKS*4096, runtime=True)
+        self.assertEqual(len(profiles), 4)
+
     def test_distinct_profiles(self):
         a = u.render(check(fixture()))
         self.assertIn("L420_ROOT_UUID", a)

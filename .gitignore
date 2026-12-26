@@ -48,3 +48,8 @@ __pycache__/
 **/MACWLAN*
 **/MACBT*
 **/pa605
+
+# Reviewed defaults for the offline installer only
+!/installer/input.env
+!/installer/fcitx5.conf
+*.sq

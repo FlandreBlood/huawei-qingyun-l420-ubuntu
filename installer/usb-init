@@ -1,0 +1,49 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+export PATH=/bin
+/bin/busybox --install -s /bin
+stop() {
+ echo "L420 STOP: $*"
+ sync
+ echo "Power off with the power button. Do not remove the installer while running."
+ while :;do sleep 60;done
+}
+mount -t devtmpfs devtmpfs /dev || stop dev
+mount -t proc proc /proc || stop proc
+mount -t sysfs sysfs /sys || stop sys
+mount -t tmpfs -o mode=755 tmpfs /run || stop run
+mkdir -p /run/media /dev/pts
+mount -t devpts devpts /dev/pts || stop pts
+echo "L420 Ubuntu USB - waiting for installation media"
+select_media() {
+ for disk in /sys/block/sd*; do
+  case "$(readlink -f "$disk/device")" in */usb[0-9]*/*) ;; *) continue;; esac
+  part=/dev/${disk##*/}1
+  [ -b "$part" ] || continue
+  mount -t vfat -o ro,nosuid,nodev,noexec "$part" /run/media || continue
+  if [ -f /run/media/l420.sha ] && sha256sum -c /manifest; then return 0;fi
+  umount /run/media || stop unmount
+ done
+ return 1
+}
+wait=0
+until select_media; do
+ wait=$((wait+1))
+ [ "$wait" -lt 60 ] || stop "no matching USB volume"
+ sleep 1
+done
+echo "Checking offline payload, please wait..."
+(cd /run/media && sha256sum -c l420.sha) || stop checksum
+losetup -r /dev/loop0 /run/media/base.sq || stop loop
+mount -t squashfs -o ro /dev/loop0 /base || stop squashfs
+for x in proc sys dev; do mount -o bind "/$x" "/base/$x" || stop "$x";done
+mount -o move /run /base/run || stop runtime
+mount -t tmpfs -o mode=1777 tmpfs /base/tmp || stop tmp
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 HOME=/tmp
+/bin/busybox chroot /base /usr/bin/python3 -I -B -u /run/media/install.py
+rc=$?
+/bin/busybox sync
+echo "Installer exit=$rc. Press ENTER to power off."
+read -r answer
+/bin/busybox poweroff -f
+stop shutdown

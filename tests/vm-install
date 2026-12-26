@@ -1,0 +1,93 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Integration test, use only with a locally built, trusted .img.
+# QEMU only. The test identity and simulated AC checks exist only inside a throwaway VM.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ -f $1 && $(stat -Lc %s "$1") = 4294967296 ]]
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+mkdir -p "$d/ram-usb" "$d/payload/boot"
+ln -s "$(realpath "$1")" "$d/usb.img"
+mcopy -i "$d/usb.img@@1048576" ::/Image "$d/payload/boot/Image"
+mcopy -i "$d/usb.img@@1048576" ::/casper/initrd.lz "$d/early.gz"
+(cd "$d/ram-usb"; gzip -dc ../early.gz | cpio -id --quiet --no-absolute-filenames)
+# Sparse file with a protective MBR and two synthetic GPT copies.
+python3 -B - "$d" <<'PYTHON'
+from pathlib import Path
+import os,sys,subprocess
+sys.path.insert(0,os.getcwd())
+sys.path.insert(0,os.path.abspath('tests'))
+from test_ufs import u,fixture
+d=Path(sys.argv[1])
+raw=d/'factory.raw'
+boot=d/'factory-boot'
+boot.mkdir(exist_ok=True)
+(boot/'grub').mkdir(exist_ok=True)
+(boot/'grub/grub.cfg').write_text('if [ -f $prefix/custom.cfg ]; then source $prefix/custom.cfg; fi\n')
+if not raw.exists():
+ with raw.open('xb') as f:
+  f.truncate(u.BLOCK*u.BLOCKS)
+  # 4KiB sector protective MBR
+  mbr=bytearray(4096)
+  mbr[450]=0xee
+  mbr[454:462]=(1).to_bytes(4,'little')+(u.BLOCKS-1).to_bytes(4,'little')
+  mbr[510:512]=b'\x55\xaa'
+  f.write(mbr)
+  for idx,data in fixture(u.FACTORY,73).items():
+   if idx!=u.ROOT:
+    f.seek(u.BLOCK*idx)
+    f.write(data)
+ for n in (2,5):
+  start,count=u.FACTORY[n-1]
+  subprocess.check_call(['mke2fs','-q','-F','-t','ext4','-i','131072','-b','4096','-E',
+    f'offset={start*u.BLOCK},nodiscard,lazy_itable_init=1,lazy_journal_init=1',*(['-d',boot] if n==2 else []),raw,str(count)])
+PYTHON
+mkdir -p "$d/vram"
+cp -r "$d"/ram-usb/. "$d/vram/"
+cp installer/install.py "$d/vram/test.py"
+python3 - "$d/vram" <<'PY'
+import sys
+from pathlib import Path
+d=Path(sys.argv[1])
+s=(d/"init").read_text()
+s=s.replace('/sys/block/sd*','/sys/block/vda').replace('*/usb[0-9]*/*','*')
+s=s.replace('read -r answer',':').replace('while :;do sleep 60;done','/bin/busybox poweroff -f')
+s=s.replace('export PATH=/usr/sbin:', '''cp /test.py /base/tmp/install.py
+export PATH=/usr/sbin:''').replace('-u /run/media/install.py','-u /tmp/install.py')
+(d/'init').write_text(s)
+p=d/'test.py'
+s=p.read_text()
+s=s[:s.index('def identify():')]+'''def identify():
+    return Path("/dev/vdb")
+
+def power():
+    return True
+
+'''+s[s.index('def blk('):]
+s=s.replace('    user = input("New username (lowercase, US keyboard): ")','    user = "vmtest"')
+s=s.replace('    password = prompt_secret()','    password = os.urandom(24).hex()').replace('    if input("Type INSTALL L420 to proceed: ") != "INSTALL L420":','    if False:')
+s=s.replace('print("STOP:", exc)','import traceback; traceback.print_exc(); print("STOP:", exc)')
+p.write_text(s)
+PY
+(cd "$d/vram"; find . -print0|cpio --quiet -0 -o -H newc --owner=0:0)|gzip -1n >"$d/vram.gz"
+cd "$d"
+echo "Booting isolated ARM64 VM, allow up to 20 minutes."
+timeout -k 3 1200 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -smp 4 -m 4608 \
+ -nodefaults -display none -serial stdio -monitor none -no-reboot -device virtio-rng-device \
+ -drive file=usb.img,if=none,id=d0,format=raw,readonly=on -device virtio-blk-pci,drive=d0 \
+ -drive file=factory.raw,if=none,id=d1,format=raw,cache=writeback -device virtio-blk-pci,drive=d1,logical_block_size=4096,physical_block_size=4096 \
+ -kernel payload/boot/Image -initrd vram.gz -append "console=ttyAMA0 lab.vm=1 panic=-1 loglevel=4 l420.mode=install" </dev/null >vm.log 2>&1
+tail -14 vm.log
+grep -aq "INSTALL COMPLETE" vm.log
+
+dd if=factory.raw of=p2 bs=4096 skip=131328 count=262144 conv=sparse status=none
+debugfs -R 'cat /grub/custom.cfg' p2 2>/dev/null >menu
+debugfs -R 'dump /l420-ubuntu26/initrd.gz installed.gz' p2 2>/dev/null
+debugfs -R 'dump /l420-ubuntu26/Image installed.kernel' p2 2>/dev/null
+grub-script-check menu
+grep -q 'l420.volume=0105' menu
+mcopy -i usb.img@@1048576 ::/initrd.gz original.gz
+cmp installed.gz original.gz
+cmp installed.kernel payload/boot/Image
+echo "PASS installed kernel, initramfs and menu"

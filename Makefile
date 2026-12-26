@@ -18,10 +18,9 @@ check-kernel:
 modules: check-kernel
 	$(KBUILD) M="$(CURDIR)/drivers" modules
 
-# Only for an independently verified target. The main build never includes UFS.
+# Device identity is supplied at boot. Keep UFS separate from regular modules.
 ufs: check-kernel
-	@test -s private/newids.h || { echo "Missing local target profile. See docs/ufs.md"; exit 1; }
-	$(KBUILD) M="$(CURDIR)/drivers/ufs" KCFLAGS="-I$(CURDIR)/private" modules
+	$(KBUILD) M="$(CURDIR)/drivers/ufs" modules
 
 test:
 	@python3 -B -m unittest discover -s tests -p 'test_*.py'
