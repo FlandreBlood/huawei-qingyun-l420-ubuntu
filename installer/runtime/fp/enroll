@@ -1,0 +1,34 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Local administrator only, one new owner, never replace an existing slot."""
+import os
+import pwd
+import sys
+from pathlib import Path
+import dbus
+
+def check(condition, message):
+    if not condition:
+        sys.exit(message)
+
+check(os.geteuid() == 0 and os.environ.get("SUDO_UID") == "1000" and sys.stdin.isatty(),
+      "请在首个安装用户的本机终端使用 sudo l420-enroll")
+check(pwd.getpwuid(1000).pw_name == "@LOGIN@" and
+      Path("/etc/l420-root-id").read_text().strip() == "L420-ROOT-@ROOT_UUID@", "用户或系统不匹配")
+bus = dbus.SystemBus()
+owner = bus.get_name_owner("org.ukui.Biometric")
+check(bus.get_unix_user(owner) == 0, "指纹服务身份异常")
+api = dbus.Interface(bus.get_object(owner, "/org/ukui/Biometric", introspect=False), "org.ukui.Biometric")
+count, rows = api.GetFeatureList(100, 1000, 0, -1, timeout=5)
+check(count == 0 and not rows, "已有记录或传感器未就绪，未录入")
+check(input("将为首个用户录入指纹，输入 ENROLL 继续 ") == "ENROLL", "已取消")
+print("请在电源键上反复轻放、抬起同一手指，稍微改变角度。请勿按下电源键。")
+try:
+    result = api.Enroll(100, 1000, 0, "power-key", timeout=100)
+except (dbus.DBusException, KeyboardInterrupt):
+    api.StopOps(100, 3, timeout=5)
+    sys.exit("录入中断，请检查传感器状态")
+count, rows = api.GetFeatureList(100, 1000, 0, -1, timeout=5)
+check(result == 0 and count == 1 and tuple(rows[0]) == (1000, 0, "gdxfp", 0, "power-key"),
+      "未确认录入成功，请保留密码登录")
+print("已录入。请先锁屏测试解锁，保留密码登录。")

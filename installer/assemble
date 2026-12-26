@@ -11,7 +11,7 @@ for path in . EFI/BOOT EFI/kylin boot/grub; do cp "$here/menu.cfg" "$m/$path/gru
 cp original/casper/vmlinuz "$m/casper/"
 cp -L --reflink=auto base.sq "$m/"
 cp payload/boot/Image "$m/"
-cp "$here"/{profile,config,fcitx5.conf,input.env,packages.lock,install.py,target} "$here"/../tools/{probe.py,ufs_profile.py} "$m/"
+cp "$here"/{profile,config,fcitx5.conf,input.env,packages.lock,install.py,full.py,target} "$here"/../tools/{probe.py,ufs_profile.py} "$m/"
 while read -r sha name url; do
  printf '%s  transfer/%s\n' "$sha" "$name" |sha256sum --quiet -c -
  cp -L "transfer/$name" "$m/debs/"
@@ -28,12 +28,14 @@ for stage in usb root;do
  install -m755 root/usr/bin/busybox "$dir/bin/"
  install -m755 "$here/$stage-init" "$dir/init"
 done
-for mod in l420_edp l420_vg0_edp l420_bus hid-multitouch i2c-hid l420_pins l420_dw6 l420_pins7 l420_dw7 l420_hid backlight l420_bl l420_ec l420_keys fuse;do
+for mod in l420_edp l420_vg0_edp l420_bus hid-multitouch i2c-hid l420_pins l420_dw6 l420_pins7 l420_dw7 l420_hid mc videodev uvc videobuf2-common videobuf2-memops videobuf2-vmalloc videobuf2-v4l2 uvcvideo soundcore snd snd-timer snd-pcm snd-pcm-dmaengine snd-compress snd-soc-core backlight l420_bl l420_ec l420_keys fuse;do
  mapfile -t paths < <(find payload/lib/modules -name "$mod.ko")
  [[ ${#paths[@]} = 1 ]]
  cp "${paths[0]}" ram-root/
 done
 cp ufs/kl_ufs_stage.ko ram-root/
+"$here/pack-runtime" >"$m/edition"
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1767225600 -cf "$m/extras.tar" -C overlay .
 initramfs ram-root "$m/initrd.gz"
 (cd "$m";find . -type f ! -name 'l420.sha' -print0 |LC_ALL=C sort -z |xargs -0 sha256sum >l420.sha)
 printf '%s  /run/media/l420.sha\n' "$(sha256sum "$m/l420.sha"|cut -d' ' -f1)" >ram-usb/manifest

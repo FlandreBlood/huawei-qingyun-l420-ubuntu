@@ -1,0 +1,13 @@
+set -eu
+cd /run/lab10
+test "$(cat /sys/module/l420_asp_supply/parameters/power)" = Y
+test ! -e /sys/bus/platform/devices/codec_bus/driver
+test -e /sys/bus/platform/devices/fa54e000.asp_cfg/driver
+test -e /sys/module/l420_pmu_clocks
+test -e /sys/module/l420_ssi_clk
+insmod l420_slimbus.ko
+sleep 1
+grep -Ei 'asp|codec_bus' /sys/kernel/debug/regulator/regulator_summary
+grep -E 'clk_asp_subsys|clk_pmuaudio' /sys/kernel/debug/clk/clk_summary|cut -c1-101
+for d in codec_bus codec_bus:slimbus;do readlink /sys/bus/platform/devices/$d/driver || echo "$d unbound";done
+grep -Ei 'slimbus|asp_dma' /proc/interrupts || :

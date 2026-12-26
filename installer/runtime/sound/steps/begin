@@ -1,0 +1,14 @@
+set -eu
+cd /run/lab10
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat /sys/class/dmi/id/product_name)" = "HUAWEI QingYun L420 KLVV-W5821D"
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+sha256sum --quiet -c SHA256SUMS
+for a in fec13000 fec14000 fec17000 fec19000 fec1b000 fa8a9000 fa8ad000 fec1a000; do test -e /sys/bus/amba/devices/$a.gpio/driver;done
+for m in l420_ssi_clk l420_asp_lock l420_asp_clk platform_base_addr_info;do test ! -d /sys/module/$m; done
+for m in l420_ssi_clk l420_asp_lock l420_asp_clk platform_base_addr_info;do insmod "$m.ko";test -e /sys/module/$m;done
+echo 'shared clocks and GPIO retained; ASP clock and address modules ready'

@@ -1,0 +1,10 @@
+set -eu
+cd /sys/bus/amba
+banks="fec13000 fec14000 fec17000 fec19000 fec1b000 fa8a9000 fa8ad000"
+for a in $banks;do test ! -e devices/$a.gpio/driver;test "$(cat devices/$a.gpio/id)" = 00000000;done
+insmod /run/lab12/l420_gpio_apb.ko || { dmesg|tail -5;exit 1; }
+for a in $banks;do
+ if test ! -e devices/$a.gpio/driver;then echo "$a.gpio" >drivers_probe || true;fi
+ echo "$a $(cat devices/$a.gpio/id) $(readlink devices/$a.gpio/driver || echo pending)"
+done
+ls /dev/gpiochip* || true

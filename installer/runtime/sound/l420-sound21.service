@@ -1,0 +1,23 @@
+[Unit]
+ConditionKernelCommandLine=lab.stage22=1
+Description=KLVV audio session and TFA9874
+After=kl-fp23-load.service l420-common21.service l420-bt21.service user@1000.service
+PartOf=user@1000.service
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.noaudio=1
+StartLimitIntervalSec=300
+StartLimitBurst=2
+[Service]
+Type=exec
+User=@LOGIN@
+Group=@LOGIN@
+UMask=0077
+ExecStartPre=+/bin/bash /run/lab10/audio-start
+Environment=LD_LIBRARY_PATH=/opt/l420/audio/compat XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus DISPLAY=:0
+BindReadOnlyPaths=-/run/lab10/pa/DMI:/sys/firmware/dmi/tables/DMI
+NoNewPrivileges=true
+ExecStart=/usr/share/hw-audio/hwaudioservice
+TimeoutStartSec=100
+StandardOutput=null
+StandardError=journal
+Restart=no

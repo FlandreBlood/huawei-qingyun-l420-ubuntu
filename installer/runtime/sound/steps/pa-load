@@ -1,0 +1,24 @@
+set -eu
+cd /run/lab10
+test "$(cat /proc/asound/card0/id)" = dacombinev5mach
+test ! -e /dev/smartpakit
+test ! -e /sys/module/l420_pa
+test "$(cat /proc/asound/card0/pcm0p/sub0/status)" = closed
+test "$(cat /proc/asound/card0/pcm0c/sub0/status)" = closed
+d=/sys/bus/amba/devices/fa8ae000.gpio
+if ! test -e "$d/driver";then
+ insmod l420_pa_gpio.ko
+ test -e "$d/driver" || echo fa8ae000.gpio >/sys/bus/amba/drivers_probe
+fi
+test "$(cat "$d/id")" = 00041061
+test -e "$d/driver"
+p=(/sys/devices/platform/i2c_designware.4203/i2c-*)
+test "${#p[@]}" = 1
+n=${p[0]##*-}
+test -c "/dev/i2c-$n"
+insmod l420_pa.ko adapter_nr="$n"
+dmesg|grep -Ei 'L420-PA|fa8ae000|Oops:|BUG:|WARN.* CPU:|smartpakit'|tail -22|cut -c1-156
+grep tfa /proc/interrupts || :
+grep tfa /sys/kernel/debug/gpio || :
+ls -l /dev/smartpakit
+for a in 0034 0036;do readlink /sys/bus/i2c/devices/$n-$a/driver;done

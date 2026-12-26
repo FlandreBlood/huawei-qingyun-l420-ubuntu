@@ -1,0 +1,72 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Runs inside the newly populated, offline root only.
+set -euo pipefail
+[[ -f /run/l420-new-root && $(id -u) = 0 && $(id -u "$1") = 1000 ]]
+[[ $1 =~ ^[a-z][a-z0-9_-]{0,30}$ && $2 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+cd /usr/lib/l420
+printf 'L420-ROOT-%s\n' "$2" >/etc/l420-root-id
+find . -type f ! -name '*.ko' ! -name '*.id' ! -name '*.deb' ! -path './gpu/pan/*' ! -path './fp/compat/*' \
+ -exec sed -i "s/@LOGIN@/$1/g;s/@ROOT_UUID@/$2/g" {} +
+units=/etc/systemd/system
+install -d "$units"/{multi-user.target.wants,sockets.target.wants,gdm.service.d} /etc/udev/rules.d
+enable(){
+ install -m644 "$1" "$units/"
+ ln -s "../${1##*/}" "$units/${2:-multi-user}.target.wants/${1##*/}"
+}
+manifest(){
+ (cd "$1";find . -type f ! -name "$2" -print0|LC_ALL=C sort -z|xargs -0 sha256sum >"$2")
+}
+install -m755 board/cores /opt/l420-ram/
+for file in board/*.service ether/*.service radio/*.service;do enable "$file";done
+manifest ether checked
+manifest radio/desk checked
+manifest radio auto.sha
+echo 'SUBSYSTEM=="block", KERNEL=="klstage", ENV{UDISKS_IGNORE}="1"' >/etc/udev/rules.d/71-l420-ufs.rules
+echo 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNEL!="card*-*", TAG+="seat", TAG+="master-of-seat", TAG+="uaccess"' >/etc/udev/rules.d/71-l420-vg0.rules
+ln -snf /dev/null "$units/NetworkManager-wait-online.service"
+if [[ ! -d gpu ]];then exit 0;fi
+dpkg -i packages/*.deb >/run/l420-components.log 2>&1 || { tail -30 /run/l420-components.log;exit 1; }
+test -z "$(dpkg --audit)"
+rm -rf /usr/lib/l420/packages
+rm -f /run/l420-components.log
+printf 'Package: firefox firefox-l10n-zh-cn\nPin: release o=Ubuntu\nPin-Priority: -1\n' >/etc/apt/preferences.d/22-l420-firefox
+chmod -R a+rX,go-w gpu/pan
+manifest gpu/pan checked
+(cd gpu/mod;sha256sum *.ko >../modules.sha256)
+install -m644 gpu/l420-graphics.service "$units/"
+printf '[Unit]\nWants=l420-graphics.service\nAfter=l420-graphics.service\n' >"$units/gdm.service.d/21-graphics.conf"
+install -d /usr/local/lib/{klvv-ff22,kl23-fp} /usr/local/share/applications /usr/local/sbin /etc/wireplumber/wireplumber.conf.d
+install -m644 browser/*.py /usr/local/lib/klvv-ff22/
+install -m644 browser/*.desktop /usr/local/share/applications/
+install -m644 browser/*.service "$units/"
+enable browser/klvv-ff22.socket sockets
+install -m644 sound/*conf /etc/wireplumber/wireplumber.conf.d/
+(cd sound; sha256sum *.ko >SHA256SUMS)
+manifest sound checked
+install -m644 sound/*.service "$units/"
+enable sound/l420-sound21.path
+install -d "$units/user@1000.service.wants"
+ln -s ../l420-sound21.service "$units/user@1000.service.wants/"
+ln -sfn libteec.so.1.0.0 /usr/lib/libteec.so.1
+ln -sfn libteec.so.1.0.0 /usr/lib/libteec.so
+ln -sfn libbiometric.so.0.0.0 /usr/lib/aarch64-linux-gnu/libbiometric.so.0
+ln -s /vendor/bin/hw/vendor.huawei.hardware.biometrics.fingerprint@2.1-service /usr/bin/fingerprint_daemon
+chmod 755 /usr/bin/hwfp_init.sh /usr/bin/fingerprint_daemon /vendor/bin/teecd /usr/share/hw-audio/hwaudioservice /usr/lib/biometric-authentication/biometric-authenticationd
+install -d -m700 /var/lib/biometric-auth /var/log/fp_kirin
+install -d -m755 /data /var/lib/biometric-auth/driver/gdxfp
+install -d -m700 /data/sec_storage_data
+install -m600 fp/fp_kr_config.ini /var/log/fp_kirin/
+printf '[gdxfp]\nEnable=true\nDriver=/usr/lib/biometric-authentication/drivers/gdxfp.so\n' >/etc/biometric-auth/biometric-drivers.conf
+printf '/usr/lib/biometric-authentication/drivers/extra/gdxfp\n' >/etc/ld.so.conf.d/gdxfp.conf
+ldconfig
+install -m644 fp/*.service "$units/"
+ln -s ../kl-fp23-bio.service "$units/multi-user.target.wants/"
+install -Dm644 fp/l420.conf "$units/fprintd.service.d/l420.conf"
+install -m755 fp/l420-fprint.py /usr/local/sbin/
+install -m755 fp/enroll /usr/local/sbin/l420-enroll
+cp -a fp/{compat,*.id,*.ko,load} /usr/local/lib/kl23-fp/
+cd /usr/local/lib/kl23-fp
+sha256sum /vendor/bin/teecd /usr/bin/hwfp_init.sh /usr/bin/fingerprint_daemon \
+ /usr/lib/biometric-authentication/biometric-authenticationd /usr/local/sbin/l420-fprint.py >vendor.sha
+manifest . files.sha

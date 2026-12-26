@@ -6,35 +6,9 @@ Experimental ARM64 board support for the Huawei QingYun L420, KLVV-W5821D, Kirin
 
 See [the installer guide](installer.md) for the exact ISO hashes and command. On a Linux host run `./installer/build Ubuntu.iso Kylin-HW.iso NEW_DIRECTORY` as an ordinary user with sudo access. Write the resulting local image to a spare USB drive. The first entry checks compatibility without writing. The second requires AC, a local account and the exact phrase `INSTALL L420` before creating a 32 GiB loop-backed Ubuntu installation alongside the factory OS. Keep an independent recovery disk.
 
-Only KLVV-W5821D with the original five-partition 512 GB UFS layout is targeted. A second physical installation remains unverified. Expect software rendering and use USB networking. The reference laptop's full peripheral stack is not included. The public download omits proprietary boot files and firmware.
+The third entry, `ERASE OS, recovery and DATA`, permanently replaces partitions 3–5 and updates the boot menu after the operator enters `ERASE L420`. It preserves the ESP and boot partition. Only the original five-partition 512 GB KLVV-W5821D layout is eligible. The default checker recognizes an existing direct installation and prevents reinstalling over it.
 
-## Prebuilt ARM64 package
-
-[Download the driver kit](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.1.1-preview) and verify it against SHA256SUMS. It contains the patched kernel, matching kernel modules, 38 external drivers and the generic Hi1105 tables. Run `sudo apt install ./l420-driver-kit_0.1.1-1_arm64.deb` on ARM64, then `l420-drivers verify` and `l420-drivers check`. The package stages files only. It never switches kernels, loads modules or changes boot entries. Stock 5.4 cannot load these modules. No UFS profile, complete boot media or proprietary runtime is included.
-
-`l420-drivers prepare` creates a new directory named `L420-kit`, incorporating six verified files from the current machine's `/vendor`. Alternatively, supply `--from ./hw-kv-conn_2023.12.05_arm64.deb` from the Kylin 2403 Update1 Kirin 9006C media. This step is local and does not execute vendor scripts. Do not redistribute the resulting directory. See [prebuilt guide](prebuilt.md).
-
-## Read-only checks on the target
-
-~~~sh
-make probe
-tools/check-firmware /vendor
-tools/status
-~~~
-
-Stop on an unknown model, a board mismatch or missing information. A successful probe does not certify storage or firmware compatibility. The L460 and other SKUs are untested.
-
-## Cross-build on an Ubuntu host
-
-~~~sh
-sudo apt install build-essential gcc-aarch64-linux-gnu bc bison flex \
-    libelf-dev libssl-dev python3 xz-utils patch kmod rsync
-make test
-make kernel TARBALL="$HOME/Downloads/linux-6.18.68.tar.xz" JOBS=8
-make JOBS=8
-~~~
-
-The script checks the expected source archive, applies the platform and GPU patches and builds the kernel and in-tree modules. Use `make KDIR=/path/to/patched-kernel-output` for an existing matching build. External modules are built under `drivers/`. Nothing is installed automatically.
+Direct installations include NetworkManager integration for Ethernet and Hi1105. The optional extended build needs the locally held files listed in `installer/components.lock`. It adds desktop and Firefox rendering, audio and fingerprint setup. The public release omits these binary components, proprietary boot files and firmware. Physical installation on a second laptop remains unverified.
 
 ## Integration boundaries
 

@@ -1,0 +1,20 @@
+[Unit]
+Description=L420 fingerprint backend for the existing GNOME bridge
+Requires=kl-fp23-hal.service
+After=kl-fp23-hal.service
+ConditionKernelCommandLine=lab.internal22=1
+ConditionKernelCommandLine=!lab.nofp=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionPathExists=!/etc/kl23-disable-fingerprint
+[Service]
+Type=dbus
+BusName=org.ukui.Biometric
+ExecStartPre=/bin/bash /usr/local/lib/kl23-fp/load gate
+ExecStart=/usr/lib/biometric-authentication/biometric-authenticationd
+TimeoutStartSec=15
+LimitCORE=0
+Restart=no
+StandardOutput=null
+StandardError=null
+[Install]
+WantedBy=multi-user.target

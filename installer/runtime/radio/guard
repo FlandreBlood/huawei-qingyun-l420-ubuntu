@@ -1,0 +1,19 @@
+set -euo pipefail
+umask 077
+ulimit -c 0
+cd /run/lab12
+test "$(stat -c %u:%a .)" = 0:700
+test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
+test "$(findmnt -no FSTYPE /)" = ext4
+test "$(findmnt -no UUID /)" = @ROOT_UUID@
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat /sys/class/dmi/id/product_name)" = 'HUAWEI QingYun L420 KLVV-W5821D'
+for k in lab.desktop=1 l420.rc1=1 iommu.strict=1 iommu.passthrough=0;do grep -qw "$k" /proc/cmdline;done
+! grep -qw lab.vm=1 /proc/cmdline || exit 2
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+test "$(findmnt -no SOURCE /)" = /dev/klstage
+sha256sum --quiet -c auto.sha

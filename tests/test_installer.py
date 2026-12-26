@@ -80,6 +80,7 @@ class InstallerGuards(unittest.TestCase):
                 s.enter_context(patch.object(inst.os, "getppid", return_value=1))
                 s.enter_context(patch.object(inst, "mounted", side_effect=lambda *a: contextlib.nullcontext()))
                 s.enter_context(patch.object(Path, "read_text", return_value="l420.mode=" + mode))
+                s.enter_context(patch.object(inst.u, "from_path", return_value="0105" + "ab"*44))
                 ask = s.enter_context(patch("builtins.input", side_effect=("vmuser", "NO")))
                 apply = s.enter_context(patch.object(inst, "install"))
                 s.enter_context(contextlib.redirect_stdout(io.StringIO()))

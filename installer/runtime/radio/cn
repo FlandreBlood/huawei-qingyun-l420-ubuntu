@@ -1,0 +1,15 @@
+set -o pipefail
+test -d /sys/module/cfg80211
+test -z "$(ls /sys/class/ieee80211)"
+test ! -e /sys/module/kl_peer
+test -f /lib/firmware/regulatory.db
+test -f /lib/firmware/regulatory.db.p7s
+grep -qx 'country_code=CN' <(tr -d '\r' </vendor/etc/cfg_noah_nr_vb.ini)
+sha256sum /lib/firmware/regulatory.db{,.p7s}
+iw reg get
+old=$(iw reg get|awk '/^country /{print substr($2,1,2)}')
+case "$old" in 00) iw reg set CN;;CN) :;;*)exit 3;;esac
+for i in {1..20};do sleep .15; if iw reg get|grep -q '^country CN:';then break;fi;done
+echo "After local regulatory hint"
+iw reg get
+iw reg get|grep '^country CN:'

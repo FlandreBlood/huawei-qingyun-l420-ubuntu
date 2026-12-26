@@ -1,0 +1,17 @@
+[Unit]
+Description=L420 optional G78 render client for the Ubuntu Shell
+After=systemd-udev-trigger.service systemd-user-sessions.service
+Before=gdm.service
+ConditionKernelCommandLine=lab.g78=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionPathExists=/run/l420-shell20/load
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStartPre=/bin/bash /run/l420-shell20/load
+ExecStart=/bin/bash /run/l420-shell20/gate
+ExecStopPost=/bin/bash /run/l420-shell20/off
+TimeoutStartSec=38
+TimeoutStopSec=6
+LimitCORE=0

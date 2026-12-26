@@ -1,0 +1,17 @@
+set -euo pipefail
+cd /run/lab12
+echo Y > /sys/module/kl_peer/parameters/stop_air
+for i in {1..350};do
+ if grep -qx 0 /sys/module/kl_peer/refcnt;then break;fi
+ sleep .1
+done
+start=$(cat air.start)
+dmesg --time-format=raw |awk -v t="$start" '/^\[/{s=$0;gsub(/^\[ */,"",s);sub(/\].*/,"",s);if(s+0>t+0 && $0~/KL-|WARNING: CPU:|BUG:|Oops:|Call trace:/)print}' |tee air.log
+grep -qx 0 /sys/module/kl_peer/refcnt
+test ! -e /sys/bus/platform/devices/f8500000.smmuv3_hsdt1/driver
+test ! -e /sys/class/net/klscan0
+grep -q 'KL-CYCLE peer released rc=' air.log
+! grep -qE 'KL-HCC (cannot|quarantine)|KL-CYCLE stop=' air.log || exit 2
+rmmod kl_peer
+grep -q 'KL-CYCLE detached, CR0=ACK=0 retries=0 rc=0' air.log
+grep -q 'KL-CYCLE peer released rc=0' air.log

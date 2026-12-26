@@ -1,0 +1,40 @@
+import ctypes as c,fcntl,os,time,glob
+nodes=glob.glob('/sys/devices/platform/i2c_designware.4204/i2c-*')
+assert len(nodes)==1
+node=os.path.basename(nodes[0])
+class Msg(c.Structure):
+ _fields_=[('addr',c.c_ushort),('flags',c.c_ushort),('len',c.c_ushort),('buf',c.c_void_p)]
+class Tx(c.Structure):
+ _fields_=[('msgs',c.POINTER(Msg)),('n',c.c_uint)]
+fd=os.open('/dev/'+node,os.O_RDWR)
+import re
+if not __debug__:raise RuntimeError('assertions required')
+assert open('/proc/device-tree/aliases/i2c4','rb').read()==b'/amba/i2c@FA04D000\0'
+assert not os.path.exists('/sys/bus/i2c/devices/'+node[4:]+'-0054')
+def read(offset,length):
+ assert (0<=offset<2048 and offset+length<=2048) or (offset in (0x1080,0x1100) and length==12)
+ assert 0<length<=128
+ w=c.create_string_buffer(offset.to_bytes(2,'big'),2)
+ r=c.create_string_buffer(length)
+ msgs=(Msg*2)(Msg(0x54,0,2,c.addressof(w)),Msg(0x54,1,length,c.addressof(r)))
+ if fcntl.ioctl(fd,0x0707,Tx(msgs,2))!=2:raise OSError('short transfer')
+ return r.raw
+def snapshot():
+ return read(0x1100,12),read(0x1080,12),b''.join(read(i,128) for i in range(0,2048,128))
+bt,mac,cal=snapshot()
+time.sleep(.1)
+assert (bt,mac,cal)==snapshot()
+assert re.fullmatch(b'[0-9a-fA-F]{12}',mac) and not int(mac[0:2],16)&1 and int(mac,16)
+assert len(set(cal))>=4
+assert re.fullmatch(b'[0-9a-fA-F]{12}',bt) and not int(bt[0:2],16)&1 and int(bt,16) and bt.lower()!=mac.lower()
+os.close(fd)
+print('PASS two independent I2C4 reads, WLAN 2048 bytes, WLAN/BT distinct valid, content kept in tmpfs')
+base='/run/lab12/klvv-nv'
+os.umask(0o077)
+os.makedirs(base,mode=0o700,exist_ok=True)
+assert not os.path.islink(base) and os.stat('/run').st_dev==os.stat(base).st_dev and os.stat(base).st_uid==0 and not os.stat(base).st_mode&0o077
+for n,data in [('WLAN.bin',cal),('MACWLAN.bin',mac),('MACBT.bin',bt)]:
+ f=base+'/'+n
+ if not os.path.lexists(f):
+  with open(f,'xb') as out:out.write(data)
+ assert not os.path.islink(f) and os.stat(f).st_uid==0 and not os.stat(f).st_mode&0o077 and open(f,'rb').read()==data

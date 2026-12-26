@@ -1,0 +1,16 @@
+[Unit]
+Description=KLVV RTL8168h Ethernet
+After=systemd-udev-trigger.service systemd-user-sessions.service
+ConditionKernelCommandLine=l420.rc0=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.noeth=1
+[Service]
+Type=oneshot
+WorkingDirectory=/run/l420-ether
+ExecStart=/bin/bash /run/l420-ether/start
+TimeoutStartSec=45
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+[Install]
+WantedBy=multi-user.target

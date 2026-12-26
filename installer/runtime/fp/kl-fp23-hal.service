@@ -1,0 +1,18 @@
+[Unit]
+Description=L420 power button fingerprint HAL
+Requires=kl-fp23-tee.service
+After=kl-fp23-tee.service
+ConditionPathExists=/dev/fingerprint
+ConditionKernelCommandLine=!lab.nofp=1
+ConditionPathExists=!/etc/kl23-disable-fingerprint
+[Service]
+Type=exec
+Environment=DAEMON_FLAG=0
+ExecStartPre=/bin/bash /usr/local/lib/kl23-fp/load gate
+ExecStart=/usr/bin/hwfp_init.sh
+ExecStartPost=/bin/bash /usr/local/lib/kl23-fp/load hal
+TimeoutStartSec=30
+LimitCORE=0
+Restart=no
+StandardOutput=null
+StandardError=null

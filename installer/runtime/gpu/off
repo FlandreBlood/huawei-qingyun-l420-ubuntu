@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+cd /run/l420-shell20
+rm -f permit armed /run/systemd/user/org.gnome.Shell@ubuntu.service.d/99-l420-21.conf
+if test -e /sys/module/panfrost/parameters/klvv_pid;then echo 0 >/sys/module/panfrost/parameters/klvv_pid;fi

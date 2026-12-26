@@ -1,0 +1,19 @@
+set -eu
+cd /sys/bus/amba
+d=devices/fec1a000.gpio
+test ! -e "$d/driver"
+test "$(cat "$d/id")" = 00000000
+bb=/opt/l420-ram/busybox
+gate=$($bb devmem 0xfff0501c 32)
+test $((gate & 256)) = 256
+state() {
+ for off in 400 100 410 414;do "$bb" devmem 0xfec1a$off 8;done
+}
+before=$(state)
+test "$(echo "$before"|sort -u)" = 0x00
+insmod /run/lab12/l420_rc1_gpio.ko
+if test ! -e "$d/driver";then echo fec1a000.gpio >drivers_probe;fi
+readlink "$d/driver"
+cat "$d/id"
+test "$before" = "$(state)"
+echo "GPIO8 direction, line 6, interrupt enable and status unchanged"

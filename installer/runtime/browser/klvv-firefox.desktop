@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Firefox (L420 GPU)
+Name[zh_CN]=Firefox（L420 图形加速）
+Comment=Start Firefox with the L420 graphics driver
+Comment[zh_CN]=使用擎云 L420 图形驱动启动 Firefox
+Icon=firefox
+Exec=/usr/bin/python3 -IB /usr/local/lib/klvv-ff22/firefox.py
+TryExec=/usr/lib/firefox/firefox-bin
+Type=Application
+Terminal=false
+StartupWMClass=firefox
+Categories=Network;WebBrowser;

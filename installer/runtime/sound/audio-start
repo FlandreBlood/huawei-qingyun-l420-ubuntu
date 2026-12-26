@@ -1,0 +1,71 @@
+#!/bin/bash
+# Local RC21 startup. Load once on @LOGIN@'s first audio session, no recording or playback.
+set -euo pipefail
+umask 077
+cd /run/lab10
+test "$(findmnt -no FSTYPE -T .)" = tmpfs
+test "$(findmnt -no FSTYPE /)" = ext4
+test "$(stat -c %u:%a .)" = 0:700
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat /sys/class/dmi/id/product_name)" = "HUAWEI QingYun L420 KLVV-W5821D"
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+test "$(findmnt -no SOURCE /)" = /dev/klstage
+sha256sum --quiet -c checked
+test -d /sys/module/l420_pmu_clocks
+test -e /sys/kernel/debug/asoc/components
+test -e /dev/snd/timer
+test -x /usr/share/hw-audio/hwaudioservice
+test "$(tail -c20 /sys/module/snd_soc_core/notes/.note.gnu.build-id |od -An -tx1 -v|tr -d ' \n')" = "$(cat core.id)"
+test -z "$(pidof hwaudioservice || :)"
+asuser(){ runuser -u @LOGIN@ -- env HOME=/home/@LOGIN@ XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+for n in {1..80};do
+ if test -S /run/user/1000/pulse/native && asuser systemctl --user is-active --quiet wireplumber && asuser wpctl status >/dev/null 2>&1;then break;fi
+ sleep .5
+done
+asuser systemctl --user is-active wireplumber
+if ! test -e /proc/asound/card0;then
+ test ! -e /dev/smartpakit
+ for step in i2c3 pa-read begin asp-pre bus-test codec-test;do
+  echo "RC21 audio $step"
+  if test "$step" = pa-read;then
+   python3 -IB steps/pa-read >chip
+   for a in 34 36;do grep -ix "addr 0x$a version 0c74" chip;done
+  else
+   bash -e "steps/$step"
+  fi
+ done
+ grep -qx da_combine_v5 /sys/kernel/debug/asoc/components
+ insmod l420_pcm.ko
+ asuser wpctl get-volume @DEFAULT_AUDIO_SINK@ >vol0 || :
+ trap 'asuser systemctl --user start wireplumber || :' EXIT
+ bash -e steps/register-card
+ grep -qx dacombinev5mach /proc/asound/card0/id
+ bash -e steps/pa-load
+ asuser systemctl --user start wireplumber
+ trap - EXIT
+fi
+grep -qx dacombinev5mach /proc/asound/card0/id
+test -c /dev/smartpakit
+for n in {1..50};do
+ node=$(asuser pw-dump | python3 -I -c '
+import json, sys
+for node in json.load(sys.stdin):
+ p=node.get("info",{}).get("props",{})
+ if p.get("media.class")=="Audio/Sink" and "L420 Speakers" in (str(p.get("node.description"))+" "+str(p.get("node.nick"))):
+  print(node["id"])')
+ if [[ $node =~ ^[0-9]+$ ]];then break;fi
+ sleep .25
+done
+[[ $node =~ ^[0-9]+$ ]]
+asuser wpctl set-volume "$node" 0.23
+if grep -qs MUTED vol0;then asuser wpctl set-mute "$node" 1;fi
+asuser wpctl get-volume "$node" |grep '0.23'
+install -d -m0700 pa
+install -m0400 -o @LOGIN@ -g @LOGIN@ /sys/firmware/dmi/tables/DMI pa/DMI
+setfacl -m u:@LOGIN@:rw /dev/smartpakit
+test -S /run/user/1000/pulse/native
+echo "L420-21 audio and PA ready"

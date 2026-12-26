@@ -1,0 +1,18 @@
+[Unit]
+Description=KLVV RC21 wifi21
+After=l420-bt21.service NetworkManager.service systemd-resolved.service
+Wants=NetworkManager.service
+Requires=l420-bt21.service
+ConditionKernelCommandLine=l420.rc1=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.noauto=1
+ConditionKernelCommandLine=!l420.noradio=1
+ConditionKernelCommandLine=!l420.nowifi=1
+[Service]
+Type=exec
+UMask=0077
+ExecStart=/bin/bash /run/lab12/wifi
+Restart=no
+TimeoutStartSec=160s
+[Install]
+WantedBy=multi-user.target

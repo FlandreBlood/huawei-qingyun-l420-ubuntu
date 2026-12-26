@@ -1,0 +1,30 @@
+#!/bin/bash
+source /run/lab12/guard
+[[ ! -e /sys/module/kl_tcu_cycle && ! -e /sys/module/kl_peer ]]
+for n in {1..40};do
+ [[ $(cat /sys/devices/system/cpu/online) == 0-7 ]] && break
+ sleep .5
+done
+test "$(cat /sys/devices/system/cpu/online)" = 0-7
+bash preflight >first
+cmp expected first
+for m in l420_rc1_clocks l420_kport;do
+ test ! -e /sys/module/$m
+ insmod "$m.ko"
+done
+grep -qx N /sys/module/l420_rc1_clocks/parameters/allow
+grep -qx 0 /sys/module/l420_rc1_clocks/refcnt
+bash banks
+bash bank8
+d=/sys/bus/amba/devices/fa8ac000.gpio
+test ! -e "$d/driver"
+test "$(cat "$d/id")" = 00000000
+insmod ./l420_gpio24.ko
+if test ! -e "$d/driver";then echo fa8ac000.gpio >/sys/bus/amba/drivers_probe;fi
+readlink "$d/driver"
+test ! -e /sys/bus/platform/devices/fa890000.spmi/driver
+insmod ./l420_pmu_clocks.ko
+grep -w clk_pmu32kb /sys/kernel/debug/clk/clk_summary
+bash preflight >second
+cmp expected second
+echo 'L420-RC21-COMMON-READY'

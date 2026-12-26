@@ -1,0 +1,16 @@
+[Unit]
+Description=KLVV RC21 bt21
+After=l420-common21.service dbus.service
+Requires=l420-common21.service
+ConditionKernelCommandLine=l420.rc1=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.noauto=1
+ConditionKernelCommandLine=!l420.noradio=1
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/bin/bash /run/lab12/hci
+RemainAfterExit=yes
+TimeoutStartSec=160s
+[Install]
+WantedBy=multi-user.target

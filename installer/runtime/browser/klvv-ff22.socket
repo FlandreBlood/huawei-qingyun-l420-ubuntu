@@ -1,0 +1,14 @@
+[Unit]
+Description=L420 Firefox graphics startup request
+ConditionKernelCommandLine=lab.stage22=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!lab.noff=1
+[Socket]
+ListenStream=/run/klvv-ff22.sock
+SocketUser=@LOGIN@
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

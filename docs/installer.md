@@ -1,19 +1,28 @@
 # 为另一台擎云 L420 制作 Ubuntu 安装 U 盘
 
-**v0.2.1-preview 仅供有恢复手段的同型号设备试用。** 支持检查的目标是华为擎云 L420 KLVV-W5821D、Kirin 9006C、原厂 512 GB UFS 五分区、独立 ext4 的 `/boot` 和 DATA。已经整盘改装过的机器会被安装器拒绝。L460、其他板号、容量、加密卷和空盘不适用。
+**v0.3.0-preview 仅供有恢复手段的同型号设备试用。** 支持检查的目标是华为擎云 L420 KLVV-W5821D、Kirin 9006C、原厂 512 GB UFS 五分区、独立 ext4 的 `/boot` 和 DATA。已经整盘改装过的机器会被安装器拒绝。L460、其他板号、容量、加密卷和空盘不适用。
 
-### 安装效果
+## 先选安装方式
 
-- 离线安装 Ubuntu 26.04.1 ARM64 GNOME，使用配套的 Linux 6.18.68。厂商 5.4 内核只用于从 U 盘运行安装程序。
-- 保留现有分区、EFI 和原系统。安装器在第五分区新建 `/.l420-ubuntu26/root.ext4`，预分配 32 GiB，Ubuntu 根目录在这个文件内。至少留出 36 GiB 可用空间。不要在原系统中移动这个文件或格式化 DATA。
-- 在第二分区新增 `/l420-ubuntu26/` 和 `/grub/custom.cfg`。需要至少 128 MiB 可用空间和支持加载该文件的原厂 GRUB。启动菜单默认选 Ubuntu，等 12 秒。不会改写 `grub.cfg`、NVRAM 或 UFS 分区表。
-- 新用户使用简体中文、Fcitx 5 和 WowType 0.7.19，按 Ctrl+空格切换。Desktop、Downloads、Documents、Pictures 等八个目录使用英文名。账号和密码在目标机现场设置。无预设登录账号、SSH 服务、调试中继、配网信息或指纹记录。
-- 使用软件渲染；预置内屏、输入、背光、EC 和 USB 模块。请准备 USB 有线网卡或手机 USB 网络共享。**原型机上的内置 Wi-Fi、蓝牙、板载有线、音频、指纹、GPU 加速和 Firefox 尚未集成到这套通用安装流程**。仅复制内核模块不能完成这些适配。Snap 暂时禁用。请勿用发行版通用内核替换配套内核。
-- 已在一台改为三分区的 L420 上验证 USB 启动和布局保护。完整安装流程已在虚拟机验证，尚缺第二台原厂机器的安装、画面交接、正常关机和再次开机记录。请先备份目标机文件并准备好原厂恢复介质。
+| U 盘菜单 | 会改变什么 | 适用条件 |
+| --- | --- | --- |
+| 1 · Read-only compatibility check | 默认项，只读校验，现有三分区会显示已安装布局 | 每台机器先运行一次 |
+| 2 · Install alongside factory OS | 第五分区新建 `/.l420-ubuntu26/root.ext4`，第二分区新增启动目录和 `grub/custom.cfg` | DATA 至少空余 36 GiB，需要保留原系统 |
+| 3 · ERASE OS, recovery and DATA | **删除第 3、4、5 分区中的系统、恢复和所有数据**，新建约 474.16 GiB 的 ext4 根分区，替换第二分区里的 GRUB 菜单 | 已备份目标机并备有独立恢复盘，接受数据丢失 |
+
+全盘模式只改变内部 UFS LUN3 的系统空间。保留第 1 分区 EFI、第 2 分区启动文件系统和其他 LUN。先写备份 GPT 再写主 GPT，每一步刷盘回读。开始格式化后没有自动回滚。旧分区中的剩余内容没有安全擦除。两种安装都需要 /boot 至少空余 128 MiB。已有自定义菜单或本项目安装目录会阻止写入。
+
+## 系统与驱动
+
+- 离线安装 Ubuntu 26.04.1 ARM64 GNOME 和 Linux 6.18.68。厂商 5.4 内核仅用于 U 盘安装阶段。默认中文桌面，八个用户文件夹使用 Desktop、Downloads、Pictures 等英文名，Ctrl+空格切换 Fcitx 5 与 WowType。Snap 暂时禁用，请勿用通用内核替换板级内核。
+- 两种安装都有内屏、键盘热键、触控板、背光、电池、USB 和 UVC 摄像头支持。并存模式使用软件渲染和外接网络，不能移动根文件。
+- **全盘模式**从第三分区直接启动。公开构建版额外部署 RTL8168 和 Hi1105 无线服务，由 NetworkManager 管理连接。无线配置按中国大陆验证，设备地址和校准从本机 EEPROM 读取。冷启动建议接电，电量不足、供电或时钟检查失败时部分服务会停止。请备好 USB 网卡。
+- **本地扩展版**还会部署 Mali-G78 图形库、Panfrost 模块、Firefox 中文版及加速入口、内置扬声器和麦克风、指纹与 TEE 服务。需要本地匹配的 [扩展组件](../installer/components.lock)。这些组件并未全部公开。构建脚本只接受列表中的指定文件和散列。缺少组件时默认构建公开版，指定组件目录后校验失败会停机。显卡渲染与视频解码是两项功能，V600 硬件视频解码尚未通过验收。
+- 两个版本均无预置登录账号、远程管理中继、无线密码、蓝牙配对、指纹记录或个人浏览器数据。新机首次使用需要自行联网、配对和录入。不同设备的存储配置与校准文件不能互换。
 
 ## 1. 在 Linux 上制作镜像
 
-已有可信的本地 `.img` 和对应的 `.sha256` 可直接跳到第 2 步。公开发布的是[制作工具和通用模块](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.1-preview)。出于原厂文件的分发限制，需在本地提供两张安装 ISO。无需编译内核。请使用可信来源，精确匹配以下版本，文件可改名。
+已有可信的本地 `.img` 和对应的 `.sha256` 可直接跳到第 2 步。公开发布的是[制作工具和通用模块](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.3.0-preview)。出于原厂文件的分发限制，需在本地提供两张安装 ISO。无需编译内核。请使用可信来源，精确匹配以下版本，文件可改名。
 
 | 原始 ISO | SHA-256 |
 | --- | --- |
@@ -23,9 +32,9 @@
 用普通用户在具有至少 35 GiB 可用空间的本地 Linux 文件系统工作，保持联网。解包和压缩基础系统时需 sudo 保留属主、权限和扩展属性。程序仅在新建的输出目录中制作常规文件，不会选择或写入 U 盘。
 
 ~~~bash
-sudo apt install git curl python3 dpkg util-linux fdisk 7zip \
+sudo apt install git curl python3 binutils dpkg util-linux fdisk 7zip \
   squashfs-tools dosfstools mtools cpio gzip
-git clone --branch v0.2.1-preview --depth 1 https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu.git
+git clone --branch v0.3.0-preview --depth 1 https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu.git
 cd huawei-qingyun-l420-ubuntu
 ./installer/build \
   "$HOME/Downloads/ubuntu-26.04.1-desktop-arm64.iso" \
@@ -35,24 +44,28 @@ cd huawei-qingyun-l420-ubuntu
 
 也可从发布页解压源码包，进入对应目录后执行同一个 `./installer/build`。下载走 HTTPS，校验驱动包、UFS 模块及 [44 个输入法相关包](../installer/packages.lock)。离线构建可把同名文件放入一个绝对路径目录，设置 `L420_CACHE` 指向它。缓存里的文件同样须通过哈希校验。构建结果包含本地提取的原厂引导、安装内核和固件，请勿直接上传到公开仓库。
 
+若已在本地备齐所有扩展件，在执行构建命令前设置 `export L420_COMPONENTS=/absolute/path/to/components`。其中 `sound/`、`gpu/`、`fp/` 和 `packages/` 的相对路径分别对应锁定清单。不要把当前系统的根目录或用户目录传给构建器。制作后可查看 U 盘根目录的 `edition` 判断版本。两种构建的文件名相同，应分目录存放并分别校验。
+
 ## 2. 写入一只可以清空的 U 盘
 
 ~~~bash
 cd "$HOME/L420-USB-26"
-sha256sum -c L420-Ubuntu-26.04.1-v0.2.1-preview.img.sha256
+sha256sum -c L420-Ubuntu-26.04.1-v0.3.0-preview.img.sha256
 ~~~
 
 校验成功后，用 GNOME「磁盘」选择 **8 GB 以上、可清空的 U 盘**，再次核对型号和容量。在磁盘菜单选「恢复磁盘映像」，选择 `.img` 文件，确认写入，结束后安全弹出。原 U 盘上的数据会丢失。不能把镜像当普通文件复制到 U 盘。镜像只使用前 4 GiB，交给他人前请确保余下空间没有自己的旧数据。
 
 ## 3. 在目标机安装
 
-1. 先让原系统正常关机。接好充电器和安装 U 盘，按电源后按 F12，选择 USB 启动。菜单和密码输入使用英文及美式键位。
-2. 默认第一项 `Read-only compatibility check` 校验介质、板号、UFS LUN3、两份 GPT、ext4 状态、空余空间和引导条件。出现 `CHECK ONLY` 且显示电源已连接再继续。出现 `STOP` 请记下错误并停止，勿跳过检查或改分区。检查完成后按回车关机。
-3. 再次从 U 盘启动，选择第二项 `Install alongside factory OS`。输入新用户名，设置并重复输入密码。密码为 10 到 128 个可打印 ASCII 字符，不能包含冒号，不会回显。输入 `INSTALL L420` 并回车才开始写入。输入其他文字会取消。此后自动复制桌面、离线装包、生成本机存储配置并检查新文件系统，最后启用启动菜单。
-4. 等到 `INSTALL COMPLETE` 和 `Installer exit=0`，按回车关机。完全关机后拔 U 盘再开机。先检查桌面、输入和网络，再测试正常关机与第二次开机。**不要在没有恢复介质时删除旧系统。**
+1. 确认目标是原厂五分区的 KLVV-W5821D。备份后让原系统正常关机，插上充电器和安装 U 盘。开机按 F12，选择 USB。菜单和密码使用美式键位。
+2. 默认第一项校验安装文件、板号、UFS LUN3、主备 GPT、文件系统及空间。原厂布局通过并显示 `CHECK ONLY` 后，按回车关机。若显示 `Already installed layout`，两个安装项均已禁用。看到 `STOP` 请记录原文。不要尝试手动改分区绕过检查。
+3. 再从 U 盘启动，按上表选择第二或第三项。输入新用户名和两遍密码。密码限 10 到 128 个可打印 ASCII 字符，不能有冒号。输入时不会回显。并存安装需输入 `INSTALL L420`。**全盘安装只有输入 `ERASE L420` 才会格式化**。其余输入均取消。
+4. 确认后自动复制桌面、配置系统、校验根文件系统和启动文件。不要中途拔盘或断电。只有同时看到 `INSTALL COMPLETE` 和 `Installer exit=0` 才表示安装阶段完成。按回车关机，等电源灯熄灭后拔盘，再开机。
+5. 用刚创建的密码首次登录。从右上角选择自己的无线网络。检查触控板、Fn 指示灯熄灭时的亮度键、摄像头、网口及蓝牙。扩展版请低音量试音。进入“Firefox（L420 图形加速）”前请先退出普通 Firefox。
+6. 扩展版可在首个账号的本机终端执行 `sudo l420-enroll`。确认 `ENROLL` 后反复轻触电源键。看到录入成功后先用 Super+L 测试锁屏，保留密码登录。该工具只尝试新增一个空槽位，不会覆盖现有记录。实际新设备录入和冷启动认证仍需验证。
 
 ## 回退和故障处理
 
-- 选择原系统的 GRUB 菜单项。要取消 Ubuntu 默认启动，在原系统或救援环境核实内部第二分区的挂载点。只将安装器新增的 `/boot/grub/custom.cfg` 改名为 `custom.cfg.disabled`，原厂配置保留不变。
-- 中断时可能保留未完成的两个目录。安装器拒绝覆盖既有文件。核对目录、备份数据、确认未挂载及未被 loop 使用后才考虑手动清理。移除根文件会删除新系统中的所有用户数据。
-- 常见阻断条件包括缺少 AC 状态、卷没有正常卸载、GRUB 未加载 custom.cfg、已有自定义菜单、非原厂布局。提交反馈请只发阶段和错误文字，不要附带磁盘标识、账户、密码、网络信息、整份引导配置或原始设备树。
+- 全盘安装的第二个内置启动项 `basic graphics, no extras` 可跳过图形加速、无线、指纹和音频服务。它不能恢复被删除的数据。格式化中断或启动失败时需要独立救援介质。
+- 并存安装可在 GRUB 选原系统。在原系统或救援环境核实第二分区挂载点后，将安装器新增的 `/boot/grub/custom.cfg` 改名即可取消 Ubuntu 默认启动。删除根文件会丢失新系统的数据。
+- 反馈只需提供失败阶段和错误文字。不要提交分区标识、账户、密码、无线地址、指纹数据、完整引导配置或原始设备树。更多情况见[验证记录](validation.md)。

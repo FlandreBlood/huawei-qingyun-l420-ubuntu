@@ -1,0 +1,13 @@
+set -eu
+cd /run/lab10
+test -e /sys/bus/platform/devices/codec_bus:slimbus/driver
+grep -qx da_combine_v5 /sys/kernel/debug/asoc/components
+grep -qx fa54b000.asp_dmac /sys/kernel/debug/asoc/components
+test ! -e /sys/module/l420_audio
+runuser -u @LOGIN@ -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop wireplumber
+echo on >/sys/bus/platform/devices/fed3f000.codec_controller/power/control
+insmod l420_audio.ko
+sleep 1
+cat /proc/asound/{cards,pcm}
+cat /sys/kernel/debug/asoc/components
+grep -iE 'sound|codec' /sys/kernel/debug/devices_deferred || :

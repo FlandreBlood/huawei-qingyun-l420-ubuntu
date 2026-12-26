@@ -1,0 +1,49 @@
+set -euo pipefail
+cd /run/lab12
+test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
+ac=$(cat /sys/class/power_supply/AC/online)
+cap=$(cat /sys/class/power_supply/BAT0/capacity)
+echo "AC=$ac battery=$cap%"
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" -ge 40 ) ]]
+for m in kl_tcu_cycle l420_combo l420_rom l420_window l420_bar l420_caps l420_cfg l420_train l420_dbi l420_tcuid l420_fabric l420_ep l420_por l420_tune l420_xw l420_stage l420_chain l420_apb l420_supply l420_refclk plat_1105 wifi_1105;do test ! -e /sys/module/$m;done
+for d in efc00000.pcie_kport_rc hi110x f8500000.smmuv3_hsdt1;do test ! -e /sys/bus/platform/devices/$d/driver;done
+grep -qx N /sys/module/l420_rc1_clocks/parameters/allow
+grep -qx 0 /sys/module/l420_rc1_clocks/refcnt
+grep -aq '^buck_mode=0x0000' /vendor/etc/cfg_noah_nr_vb.ini
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+snapshot(){
+ for a in 0xfed020{c8,cc,d0,d4} 0xfed028{c8,cc,d0,d4,d8} 0xfff050ac 0xfa0410{24,28,2c,30,34,38,48};do /opt/l420-ram/busybox devmem $a 32;done
+ for a in 0xfec1b010 0xfec13004 0xfec17100 0xfec17200 0xfa8ac200 0xfa8ad040;do /opt/l420-ram/busybox devmem $a 8;done
+ grep -w clk_pmu32kb /sys/kernel/debug/clk/clk_summary |awk '{print $1,$2,$3,$5,$9}'
+}
+pre=$(snapshot)
+start=$(dmesg --time-format=raw |awk '/^\[/{t=$0} END{gsub(/^\[ */,"",t);sub(/\].*/,"",t);print t}')
+[[ "$start" =~ ^[0-9]+[.][0-9]+$ ]]
+grep -qw iommu.strict=1 /proc/cmdline
+grep -qw iommu.passthrough=0 /proc/cmdline
+test "$(findmnt -no SOURCE /)" = /dev/klstage
+echo "2870f9b5f490c24911f668eb980561b500bcde6afabeab7f4b04232dd57ec681  /vendor/etc/cfg_noah_nr_vb.ini" | sha256sum --quiet -c -
+test ! -e /sys/bus/amba/devices/fa041000.uart/driver
+echo "e5e9b83f4ffc30b502364faa6d9d2f8759c161cf1508a6ef7c4037eb5d1ce42a  /vendor/firmware/hi1105/pilot/bfgx_cfg"|sha256sum --quiet -c -
+grep -aq "^buck_custom_addr=2,0x50001850" /vendor/etc/cfg_noah_nr_vb.ini
+test ! -e /sys/class/bluetooth/hci0
+test "$(stat -c "%u:%a:%s" /run/lab12/klvv-nv/MACBT.bin)" = "0:600:12"
+umask 077
+echo "$pre" >kl-pre
+echo "$start" >kl-start
+sha256sum kl_tcu_cycle.ko >kl-identity
+insmod ./kl_tcu_cycle.ko optin=1 rom=2 window=1 cfgstage=3 train=2 stage_len="$1" fabric=2 tcuid=2 config_check=1 phase=2 tune=1 por=1 endpoint=1 cycle=1 inspect=1 trial=1 lock_only=1 fire_bt="$2" duration=0
+for i in {1..300};do
+ if grep -qx 0 /sys/module/kl_tcu_cycle/refcnt;then echo "controller exited";break;fi
+ if test -d /sys/class/bluetooth/hci0;then
+  sleep 1
+  dmesg --time-format=raw |awk -v t="$start" '/^\[/{s=$0;gsub(/^\[ */,"",s);sub(/\].*/,"",s);if(s+0>t+0 && /KL-HCI (registered|board setup|after PCI|recheck)|KL-PS bytes|KL-CYCLE detached|KL-TBU disconnected/)print}'
+  exit 0
+ fi
+ sleep 0.1
+done
+exit 1

@@ -1,0 +1,22 @@
+import ctypes as c,fcntl,os,time,glob
+nodes=glob.glob('/sys/devices/platform/i2c_designware.4203/i2c-*')
+assert len(nodes)==1
+node=os.path.basename(nodes[0])
+class Msg(c.Structure):
+ _fields_=[('addr',c.c_ushort),('flags',c.c_ushort),('len',c.c_ushort),('buf',c.c_void_p)]
+class Tx(c.Structure):
+ _fields_=[('msgs',c.POINTER(Msg)),('n',c.c_uint)]
+fd=os.open('/dev/'+node,os.O_RDWR)
+for a in [0x34,0x36]:
+ assert not os.path.exists('/sys/bus/i2c/devices/'+node[4:]+'-%04x'%a)
+ path='/proc/device-tree/amba/i2c@FA04C000/smartpa@%x/'%a
+ assert open(path+'chip_model','rb').read()==b'tfa9874\0'
+ assert int.from_bytes(open(path+'version_regs','rb').read(4),'big')==3
+ w=c.create_string_buffer(b'\x03',1)
+ r=c.create_string_buffer(2)
+ msgs=(Msg*2)(Msg(a,0,1,c.addressof(w)),Msg(a,1,2,c.addressof(r)))
+ try:
+  assert fcntl.ioctl(fd,0x0707,Tx(msgs,2))==2
+  print('addr',hex(a),'version',r.raw.hex())
+ except OSError as e:print('addr',hex(a),e)
+ time.sleep(.1)

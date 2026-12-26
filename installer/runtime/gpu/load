@@ -1,0 +1,124 @@
+set -euo pipefail
+cd /run/l420-shell20/mod
+sha256sum --quiet -c ../modules.sha256
+set -- kms
+ac=$(cat /sys/class/power_supply/AC/online)
+cap=$(cat /sys/class/power_supply/BAT0/capacity)
+echo "AC=$ac battery=$cap%"
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" -ge 40 ) ]]
+test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
+test ! -e /sys/module/l420_tsens
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+insmod ./l420_tsens.ko enable=1
+trap 'rmmod l420_tsens' EXIT
+mon=$(grep -lx l420tsens /sys/class/hwmon/hwmon*/name)
+[[ "$mon" =~ ^/sys/class/hwmon/hwmon[0-9]+/name$ ]]
+measure(){
+ local ch=0 label v
+ for label in cluster0 cluster1 cluster2 gpu;do
+  ch=$((ch+1))
+  grep -qx "$label" "${mon%/*}/temp${ch}_label"
+  v=$(cat "${mon%/*}/temp${ch}_input")
+  echo "$label $v mC"
+  [[ $v =~ ^[0-9]+$ ]] && (( v >= 5000 && v < 65000 )) || return 1
+ done
+}
+measure
+sleep 1
+measure
+[[ "$1" = off || "$1" = cycle || "$1" = features || "$1" = init || "$1" = drm || "$1" = egl || "$1" = draw || "$1" = full || "$1" = share || "$1" = kms || "$1" = kms-old || "$1" = kms-repeat ]]
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat /sys/class/dmi/id/product_name)" = 'HUAWEI QingYun L420 KLVV-W5821D'
+for d in fed01000.ipc fed40000.mali gpufreq fff01000.hw_vote; do
+ test -d /sys/bus/platform/devices/$d
+ test ! -e /sys/bus/platform/devices/$d/driver
+done
+if [[ -L /sys/bus/platform/devices/e8001000.regulator_ip/driver ]];then test "$(basename "$(readlink /sys/bus/platform/devices/e8001000.regulator_ip/driver)")" = l420_asp_supply; fi
+for m in mali_kbase panfrost l420_g3d l420_g3d_check;do test ! -d /sys/module/$m;done
+test ! -e /dev/mali0
+test ! -e /dev/dri/renderD128
+test ! -d /sys/bus/platform/devices/l420-g3d-provider
+start=$(dmesg --time-format=raw |awk '/^\[/{t=$0} END{gsub(/^\[ */,"",t);sub(/\].*/,"",t);print t}')
+[[ "$start" =~ ^[0-9]+[.][0-9]+$ ]]
+report(){
+ dmesg --time-format=raw|awk -v t="$start" '/^\[/{s=$0;gsub(/^\[ */,"",s);sub(/\].*/,"",s);if(s+0>t+0 && $0~/KL-G3D-CCF|KL-PAN|panfrost |g3d:|WARNING: CPU:|BUG:|Oops:|Call trace:/)print}'
+}
+gpu=/sys/bus/platform/devices/fed40000.mali
+ov=0
+sched=0
+pan=0
+cleanup(){
+ set +e
+ if ((ov));then echo >"$gpu/driver_override";fi
+ if ((pan));then rmmod panfrost;fi
+ if ((sched));then rmmod gpu_sched;fi
+ if test -d /sys/module/l420_g3d_check;then rmmod l420_g3d_check;fi
+ if test -d /sys/module/l420_g3d;then rmmod l420_g3d;fi
+ report
+ rmmod l420_tsens
+}
+trap cleanup EXIT
+cycle=0
+if [[ "$1" != off ]];then cycle=1;fi
+if [[ "$1" = egl || "$1" = draw || "$1" = full || "$1" = share || "$1" = kms* ]];then
+ (cd /run/l420-shell20/pan && test "$(stat -c '%u:%a' .)" = 0:755 && sha256sum --quiet -c checked)
+fi
+# The ip@11 G3D node and ip@10 ASP node have a common regulator_ip
+# platform parent. fw_devlink waits for the parent even with our separate
+# firmware G3D provider. Reuse ASP registration, no ASP consumer or power-on.
+p=/sys/bus/platform/devices/fed40000.mali
+parent=/sys/bus/platform/devices/e8001000.regulator_ip
+test "$(cat /sys/class/dmi/id/product_name)" = 'HUAWEI QingYun L420 KLVV-W5821D'
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(readlink -f "$parent/of_node")" = /sys/firmware/devicetree/base/regulator_ip@0xFFF05000
+cmp "$p/of_node/gpu-supply" "$parent/of_node/ip@11/phandle"
+cmp /proc/device-tree/codec_bus/codec-bus-supply "$parent/of_node/ip@10/phandle"
+if [[ ! -L "$parent/driver" ]];then
+ test ! -e /sys/module/l420_asp_supply
+ if [[ -f "$parent/waiting_for_supplier" ]];then grep -qx 0 "$parent/waiting_for_supplier";fi
+ insmod ./l420_asp_supply.ko power=1
+fi
+test "$(basename "$(readlink "$parent/driver")")" = l420_asp_supply
+for n in {1..30};do
+ if [[ ! -f "$p/waiting_for_supplier" ]] || grep -qx 0 "$p/waiting_for_supplier";then break;fi
+ sleep .1
+done
+if [[ -f "$p/waiting_for_supplier" ]];then grep -qx 0 "$p/waiting_for_supplier";fi
+echo 'L420-21 GPU parent bound'
+insmod ./l420_g3d.ko power=$cycle
+if [[ "$1" == features || "$1" == init || "$1" == drm || "$1" == egl || "$1" == draw || "$1" == full || "$1" == share || "$1" == kms* ]];then
+ step=1; if [[ "$1" == init ]];then step=2;elif [[ "$1" == drm || "$1" == egl || "$1" == draw || "$1" == full || "$1" == share || "$1" == kms* ]];then step=3;fi
+ test ! -e /sys/module/gpu_sched
+ test "$(cat "$gpu/driver_override")" = '(null)'
+ insmod ./gpu-sched.ko
+ sched=1
+ echo panfrost >"$gpu/driver_override"
+ ov=1
+ insmod ./panfrost.ko klvv_test=$step
+ pan=1
+ grep -qx "$step" /sys/module/panfrost/parameters/klvv_pass
+ if ((step==3));then
+  test "$(basename "$(readlink "$gpu/driver")")" = panfrost
+  udevadm settle --timeout=4
+  test -c /dev/dri/renderD128
+  test "$(readlink -f /sys/class/drm/renderD128/device)" = "$(readlink -f "$gpu")"
+  timeout -k 2 20 bash -ec '
+    cd /run/l420-shell20/pan
+    ulimit -c 0
+    echo $$ >/sys/module/panfrost/parameters/klvv_pid
+    source ../env
+    exec setpriv --reuid=@LOGIN@ --regid=@LOGIN@ --init-groups ./egl-test kms'
+  echo 0 > /sys/module/panfrost/parameters/klvv_pid
+  sleep .5
+  grep -qx 0 /sys/module/panfrost/parameters/klvv_failed
+  grep -qx suspended "$gpu/power/runtime_status"
+  measure
+  echo >"$gpu/driver_override"
+  trap - EXIT
+  echo "PASS loaded"
+ fi
+fi

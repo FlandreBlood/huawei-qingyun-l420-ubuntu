@@ -1,0 +1,15 @@
+[Unit]
+Description=L420 optional fingerprint kernel transport
+After=local-fs.target systemd-udev-trigger.service dbus.service l420-cores.service l420-common21.service
+Before=l420-sound21.service
+ConditionKernelCommandLine=lab.internal22=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!lab.nofp=1
+ConditionPathExists=!/etc/kl23-disable-fingerprint
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/kl23-fp/load init
+RemainAfterExit=yes
+TimeoutStartSec=25
+UMask=0077
+LimitCORE=0

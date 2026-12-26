@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Run by tests/vm-install only, in its QEMU scratch directory.
+set -euo pipefail
+[[ -f factory.raw && ! -L factory.raw && -f "$1" && -f installed.gz ]]
+mkdir ram-boot
+(cd ram-boot;gzip -dc ../installed.gz | cpio -id --quiet --no-absolute-filenames)
+cp "$1" ram-boot/kl_ufs_stage.ko
+sed -i 's@/sys/module/kl_ufs_stage@/sys/module/kl_ufs_guest@g; /^if grep -q "\^60000000/,/^for arg in /{ /^for arg in /!d; };s@while :;do sleep 60;done@poweroff -f@' ram-boot/init
+cat >inject <<'END'
+mkdir -p /run/systemd/system/multi-user.target.wants
+cat >/run/systemd/system/l420-check.service <<'EOF'
+[Unit]
+Description=Check real installed files inside the throwaway guest
+After=systemd-user-sessions.service NetworkManager.service systemd-logind.service
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/bin/bash /run/test-installed
+ExecStopPost=/usr/bin/systemctl --no-block poweroff
+EOF
+ln -s ../l420-check.service /run/systemd/system/multi-user.target.wants/l420-check.service
+cat >/run/test-installed <<'EOF'
+#!/bin/bash
+set -ex
+grep -q '/dev/klstage / ext4' /proc/mounts
+test "$(id -u vmtest)" = 1000
+passwd -S vmtest |grep -q ' P '
+test -s /etc/machine-id
+test -f /home/vmtest/.config/environment.d/90-l420-input.conf
+test -d /home/vmtest/Pictures && test -d /home/vmtest/Downloads
+test -x /usr/bin/gnome-shell
+test -f /usr/lib/aarch64-linux-gnu/fcitx5/libwowtype.so
+grep -q '^LANG=zh_CN.UTF-8' /etc/locale.conf
+grep -q 'DefaultIM=wowtype' /home/vmtest/.config/fcitx5/profile
+test "$(systemctl is-enabled ssh.service || :)" = masked
+test "$(cat /sys/module/kl_ufs_guest/parameters/faults)" = 0
+test "$(cat /sys/fs/ext4/klstage/errors_count)" = 0
+test -z "$(dpkg --audit)"
+test -z "$(find /etc/NetworkManager/system-connections -type f)"
+test "$(cat /etc/l420-root-id)" = "L420-ROOT-$(findmnt -no UUID /)"
+(cd /run/lab12;sha256sum -c --quiet auto.sha)
+(cd /run/l420-ether;sha256sum -c --quiet checked)
+for service in l420-ether l420-common21 l420-bt21 l420-wifi21;do systemctl is-enabled "$service";done
+if [[ -d /run/lab10 ]];then
+ (cd /run/lab10;sha256sum -c --quiet checked)
+ (cd /run/l420-shell20/mod;sha256sum -c --quiet ../modules.sha256)
+ (cd /run/l420-shell20/pan;sha256sum -c --quiet checked)
+ (cd /usr/local/lib/kl23-fp;sha256sum -c --quiet files.sha vendor.sha)
+ systemctl is-enabled kl-fp23-bio l420-sound21.path klvv-ff22.socket
+ test -x /usr/lib/firefox/firefox-bin
+ test -x /usr/local/sbin/l420-enroll
+ test -z "$(find /var/lib/biometric-auth -type f)"
+ /usr/bin/python3 -I -c 'import dbus,gi'
+ for app in /usr/bin/fingerprint_daemon /usr/lib/biometric-authentication/{biometric-authenticationd,drivers/gdxfp.so} /vendor/bin/teecd /usr/share/hw-audio/hwaudioservice /run/l420-shell20/pan/egl-test;do
+  LD_LIBRARY_PATH=/opt/l420/audio/compat:/usr/local/lib/kl23-fp/compat:/run/l420-shell20/pan/lib ldd "$app" >/run/deps
+  if grep 'not found' /run/deps;then exit 1;fi
+ done
+ echo VM-EXTENDED-PASS
+fi
+echo VM-INSTALLED-PASS
+EOF
+END
+sed -i '/^\[ -x \/newroot\/usr\/lib\/systemd\/systemd \]/r inject' ram-boot/init
+bash -n ram-boot/init
+(cd ram-boot;find . -print0 | cpio --quiet -0 -o -H newc --owner=0:0)|gzip -1n >boot-vm.gz
+flags=$(grep -oE 'l420.volume=[a-f0-9]+ l420.rootid=[a-f0-9]+' menu|sort -u)
+timeout -k 4 480 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -smp 4 -m 4096 \
+ -nodefaults -display none -serial stdio -monitor none -no-reboot -device virtio-rng-device \
+ -device ufs,id=hba,serial=klvm -drive file=factory.raw,if=none,id=cache,format=raw,snapshot=on \
+ -device ufs-lu,bus=hba,drive=cache,lun=3 -kernel installed.kernel -initrd boot-vm.gz \
+ -append "console=ttyAMA0 lab.vm=1 $flags panic=-1 loglevel=5 systemd.unit=multi-user.target systemd.gpt_auto=0 systemd.show_status=1 systemd.default_timeout_start_sec=40s" </dev/null >boot.log 2>&1
+grep -aE 'VM-INSTALLED|VM-EXTENDED|FAIL|L420 STOP|I/O error|not found|EXT4-fs error|Oops' boot.log|cut -c1-148|tail -16 || :
+grep -aq 'VM-INSTALLED-PASS' boot.log

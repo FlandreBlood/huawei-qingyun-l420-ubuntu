@@ -1,0 +1,37 @@
+#!/bin/bash
+source /run/lab12/guard
+python3 -IB check-fw19.py >fw
+cmp firmware21 fw
+if [[ -d /sys/module/kl_tcu_cycle ]];then
+ sha256sum --quiet -c kl-identity
+ grep -qx N /sys/module/kl_tcu_cycle/parameters/stop_bt
+else
+ test ! -e /sys/module/kl_peer
+ test ! -e /sys/class/bluetooth/hci0
+ for m in rfkill cfg80211 ecc ecdh_generic bluetooth;do
+  test -e /sys/module/$m || insmod "$m.ko"
+ done
+ systemctl start --no-block bluetooth.service
+ bash calib
+ echo 'RC21 starting WLAN/BT controller'
+ bash stay 524136 1
+fi
+echo 'RC21 checking hci0 identity'
+python3 -IB - <<'PY'
+import dbus, pathlib, time, re
+expect=pathlib.Path('klvv-nv/MACBT.bin').read_text().strip().lower()
+assert re.fullmatch('[a-f0-9]{12}',expect)
+bus=dbus.SystemBus()
+for _ in range(24):
+ try:
+  a=bus.get_object('org.bluez','/org/bluez/hci0',introspect=False)
+  p=dbus.Interface(a,'org.freedesktop.DBus.Properties').GetAll('org.bluez.Adapter1',timeout=2)
+  if not p.get("Address"):time.sleep(.5);continue
+  assert p['Address'].replace(':','').lower()==expect and int(p.get('Manufacturer',0))==271
+  print('RC21 hci0 identity OK powered=%d'%bool(p.get('Powered')))
+  break
+ except dbus.DBusException:pass
+ time.sleep(.5)
+else:raise SystemExit('RC21 BlueZ not ready')
+PY
+echo L420-RC21-CONTROLLER-READY

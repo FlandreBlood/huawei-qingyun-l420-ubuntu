@@ -1,0 +1,101 @@
+"""KLVV-only CFG605 reference, no transmission, no writing or logging data."""
+import hashlib,re,struct,os,stat,resource,sys
+from pathlib import Path
+def check(condition):
+ if not condition:raise ValueError('invalid KLVV input')
+names=('pa2gccka0','pa2ga0','pa2g40a0','pa5ga0','pa2gccka1','pa2ga1','pa2g40a1','pa5ga1','pa5ga0_low','pa5ga1_low')
+rawkeys=('pa2ga0','pa5ga0','pa2gccka0','pa2gccka1','pa2ga1','pa5ga1','pa5glowa0','pa5glowa1','pa2g40a0','pa2g40a1')
+def rows(raw):
+ check(len(raw)==2048 and raw[1280:]==b'\xff'*768)
+ table={}
+ for i,key in enumerate(rawkeys):
+  row=raw[i*128:(i+1)*128]
+  prefix=(key+'=').encode('ascii')
+  check(row.startswith(prefix))
+  val,sep,tail=row[len(prefix):].partition(b';')
+  check(sep and tail==b'\xff'*len(tail) and 0<len(val)<103)
+  table[key]=val.decode('ascii')+';'
+ return [table[rawkeys[i]] for i in (2,0,8,1,3,4,9,5,6,7)]
+def ini(data):
+ check(hashlib.sha256(data).hexdigest()=='2870f9b5f490c24911f668eb980561b500bcde6afabeab7f4b04232dd57ec681')
+ block=data.decode('latin1').split('[HOST_WIFI_NORMAL]')[1].split('\n[')[0]
+ t=dict(re.findall(r'^([A-Za-z0-9_]+)=([^\r\n]*)',block,re.M))
+ check(t['country_code']=='CN')
+ return t
+def triplets(s,n=1):
+ check(re.fullmatch(r'-?[0-9]+(?:,-?[0-9]+)*;',s))
+ x=list(map(int,s[:-1].split(',')))
+ check(len(x)==3*n and all(x[::3]) and all(-2147483648<=a<=2147483647 for a in x))
+ return list(zip(x[::3],x[1::3],x[2::3]))
+def signed(x,n):
+ return ((x+(1<<(n-1)))%(1<<n))-(1<<(n-1))
+def ratio(a,b):
+ a=signed(a,32);b=signed(b,32)
+ check(b!=0)
+ return signed((-1 if (a<0)!=(b<0) else 1)*(abs(a)//abs(b)),16)
+def payload(t,raw):
+ check(len(raw)==10)
+ defs=[t['nvram_'+name] for name in names]
+ ref=[triplets(s,4 if i in (3,7,8,9) else 1) for i,s in enumerate(defs)]
+ nv=[triplets(s,4 if i in (3,7,8,9) else 1) for i,s in enumerate(raw)]
+ # Vendor passes a pointer offset by the chain number into a flat 8-element
+ # temp, then reads it as [2][4]. Validate that exact layout in dyn/replay.
+ delta=[0]*8
+ for c in range(2):
+  i=3+4*c
+  for j,((a,b,_),(aa,bb,_)) in enumerate(zip(nv[i],ref[i])):
+   if a==aa:delta[c+j]=ratio((b-bb)<<6,2*a)
+ for c in range(2):
+  if not defs[8+c].startswith(raw[8+c]):delta[c:c+4]=[0]*4
+ result=[]
+ for c in range(2):
+  def other(name):return triplets(t['nvram_'+name.replace('@',str(c))])
+  i=c*4
+  base=nv[i]+nv[i+1]+nv[i+2]+other('pa2gcwa@')+other('pa5ga@_band1')+nv[i+3]+other('pa5ga@_band1_low')
+  for j,(a,b,d) in enumerate(nv[8+c]):
+   v=delta[4*c+j]
+   base.append((a,signed(2*v*a+(b<<6),32)>>6,signed(v*v*a+(b<<6)*v+(d<<16),32)>>16))
+  base+=other('ppa2gcwa@')
+  curve=nv[i+3] if any(p[0]!=q[0] for p,q in zip(nv[i+3],ref[i+3])) else ref[i+3]
+  switches=[ratio(-(b<<6),2*a) for a,b,_ in other('pa5ga@_band1')+curve]
+  keys=[f'dpn24g_ch{j}_core{c}' for j in range(1,14)]+[f'dpn5g_core{c}_b{j}' for j in range(7)]
+  result.append(struct.pack('<45i20I5hBx',*(x for p in base for x in p),*(int(t[k],0) for k in keys),*switches,c))
+ return result
+
+def localcheck():
+ resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+ check(Path('/sys/class/dmi/id/product_name').read_text().strip()=='HUAWEI QingYun L420 KLVV-W5821D')
+ fd=os.open('/run/lab12/klvv-nv/WLAN.bin',os.O_RDONLY|os.O_NOFOLLOW)
+ with os.fdopen(fd,'rb') as f:
+  st=os.fstat(fd)
+  check(stat.S_ISREG(st.st_mode) and (st.st_uid,stat.S_IMODE(st.st_mode),st.st_size)==(0,0o600,2048))
+  raw=f.read(2049)
+ t=ini(Path('/vendor/etc/cfg_noah_nr_vb.ini').read_bytes())
+ os.setgroups([]);os.setgid(65534);os.setuid(65534)
+ r=rows(raw)
+ test=payload(t,r)
+ default=payload(t,[t['nvram_'+k] for k in names])
+ check(test==payload(t,rows(raw)) and len(set(test))==2 and all(len(p)==272 and p[270:]==bytes((i,0)) for i,p in enumerate(test)))
+ check(all(p[180:260]==q[180:260] for p,q in zip(test,default)))
+ print('PASS KLVV 10 EEPROM rows fit both layouts, 2 x 272 byte CFG605 in RAM only, 40 DPN words. No export, no TX.')
+ print('Chains differing from generic PA defaults:',sum(p!=q for p,q in zip(test,default)))
+# Concatenate after dyn/coeff.py, via stdin only on the verified L420.
+import tempfile
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+check(Path('/sys/class/dmi/id/product_name').read_text().strip()=='HUAWEI QingYun L420 KLVV-W5821D')
+fd=os.open('/run/lab12/klvv-nv/WLAN.bin',os.O_RDONLY|os.O_NOFOLLOW)
+with os.fdopen(fd,'rb') as f:
+ st=os.fstat(fd)
+ check(stat.S_ISREG(st.st_mode) and (st.st_uid,stat.S_IMODE(st.st_mode),st.st_size)==(0,0o600,2048))
+ raw=f.read(2049)
+t=ini(Path('/vendor/etc/cfg_noah_nr_vb.ini').read_bytes())
+data=payload(t,rows(raw))
+check(all(len(p)==272 and p[270:]==bytes((i,0)) for i,p in enumerate(data)))
+check(all(p!=q for p,q in zip(data,payload(t,[t['nvram_'+k] for k in names]))))
+for frame in data:
+ check(all(struct.unpack('<45i',frame[:180])[::3]))
+dest=Path('/run/lab12/klvv-nv/pa605')
+with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as f:
+ f.write(b''.join(data))
+os.replace(f.name,dest)
+print('PASS two device-local RF chains, no exported coefficients')

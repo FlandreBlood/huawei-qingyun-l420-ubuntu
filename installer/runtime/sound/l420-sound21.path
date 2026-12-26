@@ -1,0 +1,11 @@
+[Unit]
+ConditionKernelCommandLine=lab.stage22=1
+Description=Start KLVV speakers after the local Pulse socket is ready
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.noaudio=1
+[Path]
+PathExists=/run/user/1000/pulse/native
+TriggerLimitIntervalSec=300
+TriggerLimitBurst=2
+[Install]
+WantedBy=multi-user.target

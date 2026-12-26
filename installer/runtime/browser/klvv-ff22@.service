@@ -1,0 +1,27 @@
+[Unit]
+Description=L420 single Firefox render client startup
+ConditionKernelCommandLine=lab.stage22=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!lab.noff=1
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/klvv-ff22/gate.py
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=klvv-ff22
+RuntimeDirectoryMode=0700
+RuntimeMaxSec=15s
+TimeoutStopSec=4s
+NoNewPrivileges=yes
+UMask=0077
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH

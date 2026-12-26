@@ -1,0 +1,12 @@
+[Unit]
+Description=L420 enable tested CPUs
+After=systemd-udev-trigger.service
+Before=gdm.service
+ConditionKernelCommandLine=lab.desktop=1
+ConditionKernelCommandLine=!lab.single=1
+ConditionKernelCommandLine=!lab.vm=1
+[Service]
+Type=oneshot
+ExecStart=/opt/l420-ram/cores
+TimeoutStartSec=12s
+RemainAfterExit=yes

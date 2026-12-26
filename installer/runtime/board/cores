@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+grep -qw 'lab.desktop=1' /proc/cmdline || exit 0
+if grep -qw 'lab.single=1' /proc/cmdline || grep -qw 'lab.vm=1' /proc/cmdline;then exit 0;fi
+cd /sys/devices/system/cpu
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat present)" = 0-7
+test "$(tr -d '\000' </sys/firmware/devicetree/base/model)" = "HUAWEI Kirin 9006C"
+test "$(od -An -tx1 /proc/device-tree/psci/cpu_on|tr -d ' ')" = c4000003
+for n in 1 2 3;do
+ if [ "$(cat cpu$n/online)" = 0 ];then echo 1 >cpu$n/online;fi
+ echo "L420 CPU set $(cat online)"
+done

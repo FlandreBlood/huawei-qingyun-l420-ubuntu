@@ -1,0 +1,18 @@
+[Unit]
+Description=L420 vendor TrustedCore broker
+Requires=kl-fp23-load.service
+After=kl-fp23-load.service
+ConditionPathExists=/dev/tc_ns_client
+ConditionKernelCommandLine=!lab.nofp=1
+ConditionPathExists=!/etc/kl23-disable-fingerprint
+[Service]
+Type=exec
+ExecStartPre=/bin/bash /usr/local/lib/kl23-fp/load gate
+Environment=LD_LIBRARY_PATH=/usr/local/lib/kl23-fp/compat
+ExecStart=/vendor/bin/teecd
+ExecStartPost=/bin/bash /usr/local/lib/kl23-fp/load tee
+TimeoutStartSec=25
+LimitCORE=0
+Restart=no
+StandardOutput=null
+StandardError=null

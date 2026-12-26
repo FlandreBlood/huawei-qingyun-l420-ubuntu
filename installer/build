@@ -8,7 +8,7 @@ if [[ $# != 3 || $EUID == 0 ]];then
  echo "As a normal user: installer/build Ubuntu.iso Kylin-HW.iso NEW_OUTPUT_DIRECTORY" >&2
  exit 2
 fi
-for cmd in 7z dpkg-deb sfdisk mkfs.fat mcopy cpio gzip curl sha256sum unsquashfs mksquashfs python3 sudo;do
+for cmd in 7z dpkg-deb sfdisk mkfs.fat mcopy cpio gzip curl sha256sum unsquashfs mksquashfs python3 readelf sudo;do
  command -v "$cmd" >/dev/null || { echo "Missing: $cmd" >&2;exit 1; }
 done
 src=$(cd "$(dirname "$0")";pwd)
@@ -21,6 +21,9 @@ cd "$out"
 mkdir -m700 work
 cd work
 mkdir transfer ufs
+if [[ -n ${L420_COMPONENTS:-} ]];then
+ [[ $L420_COMPONENTS = /* && -d $L420_COMPONENTS ]]
+fi
 ok(){
  [[ -f $2 && $(sha256sum <"$2"|cut -d' ' -f1) = "$1" ]] || { echo "Wrong SHA256: $2" >&2;exit 1; }
 }
@@ -46,6 +49,20 @@ while read -r sha name url;do
 done <"$src/packages.lock"
 dpkg-deb -x "$deb" kit
 7z x -ooriginal "$factory" 'casper/vmlinuz' 'EFI/BOOT/*' 'third-party/klvv/hw-kv-conn_2023.12.05_arm64.deb' >/dev/null
+mkdir oem
+dpkg-deb -x original/third-party/klvv/hw-kv-conn_2023.12.05_arm64.deb oem
+if [[ -n ${L420_COMPONENTS:-} ]];then
+ 7z x -ooriginal "$factory" 'third-party/klvv/hw-teeossdk_*' 'third-party/klvv/hw-k-syfingerprint_*' \
+  'third-party/klvv/hw-osal_*' 'third-party/klvv/hi-audio_*' 'third-party/klvv/hw-audio_*' >/dev/null
+ for debfile in original/third-party/klvv/{hw-teeossdk,hw-k-syfingerprint,hw-osal,hi-audio,hw-audio}_*.deb;do
+  dpkg-deb -x "$debfile" oem
+ done
+ 7z x -so "$factory" casper/filesystem.squashfs >factory.sq
+ unsquashfs -no-xattrs -no-progress -d factory factory.sq usr/lib/biometric-authentication \
+  usr/lib/aarch64-linux-gnu/lib{icuuc,icudata,xml2,biometric,ssl,crypto}.so\* \
+  usr/share/polkit-1/actions/org.ukui.biometric.policy etc/biometric-auth/ukui-biometric.conf \
+  etc/dbus-1/system.d/org.ukui.Biometric.conf
+fi
 kit/usr/bin/l420-drivers prepare --from original/third-party/klvv/hw-kv-conn_2023.12.05_arm64.deb --out payload
 7z x -so "$ubuntu" casper/minimal.squashfs >ubuntu.sq
 ok 3b98356ba4c8be279429c11a76b75a254db74b446674982bbe8650b29d8d4457 ubuntu.sq
@@ -53,7 +70,7 @@ echo 'Extracting a clean Ubuntu base with original file ownership...'
 sudo unsquashfs -no-progress -processors 6 -d "$PWD/root" "$PWD/ubuntu.sq"
 sudo mksquashfs "$PWD/root" "$PWD/base.sq" -no-progress -noappend -processors 6 -comp gzip -Xcompression-level 3 -e var/lib/snapd/seed var/lib/snapd/snaps boot usr/lib/modules
 "$src/assemble" "$PWD"
-img=L420-Ubuntu-26.04.1-v0.2.1-preview.img
+img=L420-Ubuntu-26.04.1-v0.3.0-preview.img
 mv usb.img "$out/$img"
 cd "$out"
 sha256sum "$img" >"$img.sha256"

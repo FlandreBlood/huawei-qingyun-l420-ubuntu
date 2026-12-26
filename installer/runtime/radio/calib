@@ -1,0 +1,25 @@
+set -eu
+cd /run/lab12
+test ! -e /sys/module/l420_dw4
+test ! -e /sys/module/l420_pins4
+test ! -e /sys/bus/platform/devices/fa04d000.i2c/driver
+test "$(findmnt -no FSTYPE -T /run/lab12)" = tmpfs
+test ! -e /sys/module/kl_tcu_cycle
+for p in /sys/kernel/debug/pinctrl/fed02*/pinmux-pins;do
+ test "$(grep -Ec '^pin (17|18|19) .*MUX UNCLAIMED.*GPIO UNCLAIMED' "$p")" = 3
+done
+state() {
+ /opt/l420-ram/busybox devmem 0xfff05028 32
+ for p in /sys/kernel/debug/pinctrl/fed02*/pins;do grep -E '^pin (17|18|19) ' "$p"|awk '{print $4,$5}';done
+}
+before=$(state)
+cleanup() {
+ if test -e /sys/module/l420_dw4;then rmmod l420_dw4 || return 1;fi
+ rmmod l420_pins4
+ dmesg|grep 'L420-DW4'|tail -3
+ test "$(state)" = "$before" && echo "Clock and pins restored" || { state;exit 1; }
+}
+insmod l420_pins4.ko
+trap cleanup EXIT
+insmod l420_dw4.ko
+python3 -IB read-cal

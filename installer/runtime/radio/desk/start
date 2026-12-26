@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+source /run/lab12/guard
+test ! -e /sys/module/kl_peer
+test ! -e /sys/class/net/klscan0
+for unit in klwifi.service kldhcp.service kl-access.socket;do
+ ! systemctl is-active --quiet "$unit" || exit 3
+done
+(cd desk;sha256sum --quiet -c checked)
+bash -e cn >regcheck
+python3 -I -B local-cal
+bash desk/radio-init 524136 4 2 2 260 61 6

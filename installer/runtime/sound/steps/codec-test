@@ -1,0 +1,17 @@
+set -eu
+cd /run/lab10
+test ! -e /sys/module/l420_audio
+test ! -e /sys/module/l420_codec
+test -e /sys/bus/platform/devices/codec_bus:slimbus/driver
+for p in codec_bus codec_bus:slimbus;do
+ f=/sys/bus/platform/devices/$p/power
+ echo on >"$f/control"
+ cat "$f/runtime_status"
+done
+test "$(cat /sys/bus/platform/devices/codec_bus/power/runtime_status)" = active
+test "$(( $(/opt/l420-ram/busybox devmem 0xfa89b178 32) & 16 ))" = 16
+grep -E 'clk_asp_subsys|clk_pmuaudio' /sys/kernel/debug/clk/clk_summary|cut -c1-94
+insmod l420_codec.ko activate=1
+sleep 1
+for d in /sys/bus/platform/devices/fed3f000*;do echo "${d##*/} $(readlink "$d/driver" || echo unbound)";done
+cat /sys/kernel/debug/asoc/components|head

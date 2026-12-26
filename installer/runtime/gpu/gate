@@ -1,0 +1,57 @@
+#!/bin/bash
+# Root-owned RAM service. Keep the PID gate restricted to the Ubuntu Shell of @LOGIN@.
+set -eu
+cd /run/l420-shell20
+params=/sys/module/panfrost/parameters
+scope=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/session.slice/org.gnome.Shell@ubuntu.service
+override=/run/systemd/user/org.gnome.Shell@ubuntu.service.d/99-l420-21.conf
+release(){
+ rm -f permit
+ if [[ -e $params/klvv_pid && $(cat "$params/klvv_pid") == "${pid:-none}" ]]; then echo 0 >"$params/klvv_pid";fi
+}
+cleanup(){
+ release
+ rm -f armed "$override"
+}
+trap cleanup EXIT
+test "$(id -u @LOGIN@)" = 1000
+test "$(stat -c %u:%a .)" = 0:755
+grep -qx 0 "$params/klvv_failed"
+grep -qx 0 "$params/klvv_pid"
+touch armed
+mkdir -p "${override%/*}"
+printf '[Service]\nExecStart=\nExecStart=/bin/bash /run/l420-shell20/launch\n' >"$override"
+chmod 644 "$override" armed
+systemd-notify --ready
+while test -f armed && grep -qx 0 "$params/klvv_failed";do
+ sleep .25
+ test -r "$scope/cgroup.procs" || continue
+ for pid in $(cat "$scope/cgroup.procs" 2>/dev/null || :);do
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+  proc=/proc/$pid
+  [[ $(readlink "$proc/exe" || :) == /usr/bin/bash ]] || continue
+  [[ $(stat -c %u "$proc" 2>/dev/null || :) == 1000 ]] || continue
+  grep -Fzxq /run/l420-shell20/launch "$proc/cmdline" 2>/dev/null || continue
+  grep -qx "$pid" "$scope/cgroup.procs" || continue
+  echo "$pid" >"$params/klvv_pid"
+  echo "$pid" >permit
+  chmod 644 permit
+  ok=0
+  for n in {1..120};do
+   test -e "$proc" || break
+   if [[ $(readlink "$proc/exe" || :) == /usr/bin/gnome-shell ]] &&
+       grep -qF /run/l420-shell20/pan/lib/libgallium-26.2.4.so "$proc/maps" 2>/dev/null;then ok=1;break;fi
+   sleep .1
+  done
+  if [[ $ok == 0 ]];then echo 'GPU unavailable, disable override'; exit 1;fi
+  echo "L420 GPU Shell loaded pid=$pid"
+  t=$SECONDS
+  while [[ $(readlink "$proc/exe" || :) == /usr/bin/gnome-shell ]]; do
+   grep -qx 0 "$params/klvv_failed" || exit 1
+   sleep 1
+  done
+  release
+  (( SECONDS - t >= 10 )) || exit 1
+  break
+ done
+done

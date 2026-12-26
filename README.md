@@ -10,11 +10,13 @@ Out-of-tree drivers and kernel patches for the Huawei QingYun L420. Tested on on
 
 ## 安装 Ubuntu 到另一台 L420
 
-**[制作安装 U 盘](docs/installer.md) · [v0.2.1-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.2.1-preview)**
+**[制作安装 U 盘](docs/installer.md) · [v0.3.0-preview 下载](https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/tag/v0.3.0-preview)**
 
-仅支持 KLVV-W5821D 的原厂 512 GB 五分区布局。准备两张指定 ISO 即可在 Linux 上制作，无需编译。先只读检查，确认后在原 DATA 分区新建 32 GiB 的 Ubuntu 根文件，保留原系统和启动项。新用户默认中文桌面、英文目录及 WowType 输入法。
+仅支持 **KLVV-W5821D、512 GB、原厂五分区**。用两张指定 ISO 在 Linux 上制作安装盘，无需编译。默认第一项只读检查。第二项在 DATA 上保留原系统并安装 32 GiB Ubuntu。**第三项删除原系统、恢复和数据分区**，保留 EFI、启动分区和板级固件，建立约 474.16 GiB 的 Ubuntu 根分区。用户在现场创建账号并确认清盘。
 
-已在三分区参考机上验证 USB 启动和拒绝重复安装。完整安装流程已在 ARM64 虚拟机跑通，尚缺另一台原厂五分区机器的实测。桌面使用软件渲染，联网请备 USB 网卡或手机共享。指纹、无线和音频等原型机功能尚未全部集成。公开下载不含原厂引导、专有固件或个人系统副本。
+公开构建版的全盘模式包含内屏、热键、触摸板、背光、电池、摄像头、板载以太网、Wi-Fi 和蓝牙启动流程。简体中文桌面使用英文目录和 WowType。**扩展版需要另备本地组件**，增加音频、指纹、Mali 和 Firefox。公开附件不含整盘镜像、厂商二进制、未发布的扩展模块或个人配置。
+
+已做 ARM64 虚拟安装测试。原型机已运行内置 Ubuntu，但第二台原厂机器的完整安装、冷启动和驱动验收仍待实测。请先阅读[验证范围](docs/validation.md)。
 
 ## 免编译下载
 
@@ -77,7 +79,7 @@ find drivers -name '*.ko' -print
 make clean KDIR=/path/to/patched-kernel-output
 ~~~
 
-仅有发行版内核头文件不足以构建这些模块。`make clean` 清除外置模块构建产物。仓库没有全局 `make install` 或自动加载步骤。平台使用特定的总线接管顺序，不能将编译出的全部模块直接插入当前内核。UFS 默认排除。
+仅有发行版内核头文件不足以构建这些模块。`make clean` 清除外置模块构建产物。仓库没有全局 `make install`。只有配套安装器部署指定服务。平台使用特定的总线接管顺序，不能将编译出的全部模块直接插入当前内核。UFS 默认排除。
 
 ## 诊断与反馈
 

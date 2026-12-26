@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Offline, additive install. Runs from a verified, read-only USB in early boot."""
+"""Offline installation. Runs from a verified, read-only USB in early boot."""
 import contextlib
 import hashlib
 import os
@@ -105,16 +105,16 @@ def room(path):
     return st.f_bavail * st.f_frsize
 
 
-def free_paths():
+def free_paths(full=False):
     grub = BOOT / "grub"
     cfg = grub / "grub.cfg"
     require(grub.is_dir() and not grub.is_symlink() and cfg.is_file() and not cfg.is_symlink()
-            and cfg.stat().st_size < 2**20 and b"custom.cfg" in cfg.read_bytes(),
+            and cfg.stat().st_size < 2**20 and (full or b"custom.cfg" in cfg.read_bytes()),
             "factory GRUB has no supported custom.cfg hook")
-    for p in (MENU, BOOTDIR, FOLDER):
+    for p in (MENU, BOOTDIR) if full else (MENU, BOOTDIR, FOLDER):
         require(not os.path.lexists(p), f"{p.name} exists, refusing to overwrite")
-    require(room(BOOT) >= 128 << 20 and room(DATA) >= SIZE + (4 << 30),
-            "need 128 MiB on boot and 36 GiB on DATA")
+    require(room(BOOT) >= 128 << 20 and (full or room(DATA) >= SIZE + (4 << 30)),
+            "need 128 MiB on boot (alongside also needs 36 GiB on DATA)")
 
 
 def prompt_secret():
@@ -134,7 +134,21 @@ def prompt_secret():
         print()
 
 
-def menu(boot_id, token, rootid):
+def menu(boot_id, token, rootid, direct=False):
+    if direct:
+        require(re.fullmatch("0103[0-9a-f]{88}", token) and
+                token.endswith(uuid.UUID(rootid).hex), "bad direct profile")
+        entries = "set default=0\nset timeout_style=menu\nset timeout=8\n"
+        for label, extra in (("desktop", "lab.stage22=1 lab.internal22=1 lab.desktop=1 "
+                              "l420.rc0=1 l420.rc1=1 lab.edp=1 lab.bl=1 lab.ec=1 lab.g78=1"),
+                             ("basic graphics, no extras", "l420.basic=1 lab.nofp=1 l420.noauto=1")):
+            entries += f"""menuentry 'Ubuntu 26.04 LTS - L420 {label}' {{
+    search --no-floppy --fs-uuid --set=root {uuid.UUID(boot_id)}
+    linux /l420-ubuntu26/Image {FLAGS} l420.volume={token} l420.rootid={uuid.UUID(rootid).hex} {extra}
+    initrd /l420-ubuntu26/initrd.gz
+}}
+"""
+        return entries
     require(re.fullmatch("0105[0-9a-f]{88}", token), "bad profile")
     return f"""if [ -f $prefix/../l420-ubuntu26/Image -a -f $prefix/../l420-ubuntu26/initrd.gz ]; then
   set timeout_style=menu
@@ -149,7 +163,7 @@ fi
 """
 
 
-def populate(user, password):
+def populate(user, password, direct=False, rootid=""):
     print("Copying a fresh Ubuntu desktop. Keep power connected.")
     run("rsync", "-aHAXx", "--numeric-ids",
         *("--exclude=/" + x for x in ("dev", "sys", "proc", "run", "tmp", "mnt", "media")),
@@ -158,12 +172,14 @@ def populate(user, password):
         (DEST / d).mkdir(exist_ok=True)
     (DEST / "tmp").chmod(0o1777)
     run("tar", "--numeric-owner", "-xf", MEDIA / "drivers.tar", "-C", DEST)
+    if direct:
+        run("tar", "--numeric-owner", "--no-overwrite-dir", "-xf", MEDIA/"extras.tar", "-C", DEST)
     print("Configuring Chinese desktop, input method and local account...")
     with contextlib.ExitStack() as s:
         for d in ("dev", "sys", "proc", "run/media"):
             s.enter_context(mounted("/" + d, DEST / d, "", True))
         (DEST / "run/l420-new-root").touch(exist_ok=False)
-        run("chroot", DEST, "/bin/bash", "/run/media/target", user)
+        run("chroot", DEST, "/bin/bash", "/run/media/target", user, "direct" if direct else "loop", rootid)
         run("chroot", DEST, "chpasswd", input=f"{user}:{password}\n".encode())
     (DEST / "run/l420-new-root").unlink()
     (DEST / "run/l420-dpkg.log").unlink(missing_ok=True)
@@ -229,23 +245,44 @@ def main():
             output("findmnt", "-no", "FSTYPE", "--target", "/") == "squashfs",
             "must boot the L420 installer")
     dev = identify()
+    modes = [a for a in Path("/proc/cmdline").read_text().split() if a.startswith("l420.mode=")]
+    mode = modes[0] if len(modes) == 1 else "l420.mode=check"
+    if mode not in ("l420.mode=install", "l420.mode=full"):
+        if u.from_path(dev, runtime=True).startswith("0103"):
+            print("PASS board + UFS + dual GPT + direct ext4 root (3 partitions).")
+            print("CHECK ONLY. Already installed layout. Both install paths are blocked.")
+            return
     token = inspect(dev)
     print("PASS board + dual GPT + factory ext4")
+    full = mode == "l420.mode=full"
     with mounted(str(dev) + "2", BOOT, "ro,noload,nodev,nosuid,noexec"), \
             mounted(str(dev) + "5", DATA, "ro,noload,nodev,nosuid,noexec"):
-        free_paths()
+        free_paths(full=full)
     print("PASS boot hook and free space. No disk writes yet.")
-    if "l420.mode=install" not in Path("/proc/cmdline").read_text().split():
+    if not full and mode != "l420.mode=install":
         print("CHECK ONLY. No changes. AC power detected:", power())
         return
     require(power(), "connect the charger before installing")
-    print("Adds a 32 GiB Ubuntu file to internal DATA and a default entry to /boot/grub.")
-    print("No repartitioning. Back up important files first. Keep AC and USB connected.")
+    if full:
+        import full as direct
+        print(f"ERASE internal UFS {dev} partitions 3-5: OS, recovery and ALL data.")
+        print("Keeps EFI and boot partitions. Replaces GRUB menu. No undo.")
+        print("Direct Ubuntu 474.16 GiB. Keep AC and USB connected.")
+        require((MEDIA/"extras.tar").is_file(), "missing hardware package")
+        print("Driver pack:", (MEDIA/"edition").read_text().strip())
+    else:
+        print("Adds a 32 GiB Ubuntu file to DATA. No repartitioning. Back up first.")
     user = input("New username (lowercase, US keyboard): ")
     require(re.fullmatch("[a-z][a-z0-9_-]{0,30}", user) and not any(
         line.startswith(user + ":") for db in ("/etc/passwd", "/etc/group")
         for line in Path(db).read_text().splitlines()), "invalid or reserved username")
     password = prompt_secret()
+    if full:
+        if input("Type ERASE L420 to permanently replace the OS and DATA: ") != "ERASE L420":
+            print("Cancelled. Nothing written.")
+            return
+        direct.install(sys.modules[__name__], dev, token, user, password)
+        return
     if input("Type INSTALL L420 to proceed: ") != "INSTALL L420":
         print("Cancelled. Nothing written.")
         return

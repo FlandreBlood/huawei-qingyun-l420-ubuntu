@@ -1,0 +1,85 @@
+#!/bin/bash
+# L420 internal Ubuntu only. Never change PAM, other enrollment backends or boot files.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset LD_PRELOAD LD_LIBRARY_PATH
+cd "$(dirname "$0")"
+[[ $(id -u) == 0 ]]
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat /sys/class/dmi/id/product_name)" = 'HUAWEI QingYun L420 KLVV-W5821D'
+test "$(findmnt -no UUID /)" = @ROOT_UUID@
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+grep -qw lab.internal22=1 /proc/cmdline
+if grep -qwE 'lab\.nofp=1|lab\.vm=1' /proc/cmdline || test -e /etc/kl23-disable-fingerprint;then exit 1;fi
+sha256sum --quiet -c files.sha
+sha256sum --quiet -c vendor.sha
+locked(){
+ test -c "$1" && test "$(stat -c %u:%a "$1")" = 0:600
+}
+verify(){
+ cmp fp.id /sys/module/klvv_fp/notes/.note.gnu.build-id
+ cmp tee.id /sys/module/klvv_tee/notes/.note.gnu.build-id
+ locked /dev/fingerprint
+ locked /dev/tc_ns_client
+ test "$(cat /sys/module/klvv_tee/parameters/activation_rc)" = 0
+ test "$(cat /sys/module/klvv_tee/parameters/stage)" = 5
+}
+ready_tee(){
+ local pid
+ pid=$(pgrep -ox teecd) || return 1
+ [[ $(readlink /proc/"$pid"/exe) == /vendor/bin/teecd ]] || return 1
+ awk '/^Threads:/{ok=($2>1)} /^State:/{blocked=($2=="D"||$2=="Z")} END{exit !(ok&&!blocked)}' "/proc/$pid/status"
+}
+ready_hal(){
+ local pid
+ pid=$(busctl --system --timeout=2s call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetConnectionUnixProcessID s com.huawei.Fingerprint 2>/dev/null|cut -d' ' -f2) || return 1
+ [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+ test /proc/"$pid"/exe -ef /usr/bin/fingerprint_daemon || return 1
+ local file f=0 t=0
+ for file in /proc/"$pid"/fd/*; do
+  if [[ $file -ef /dev/fingerprint ]];then f=1;fi
+  if [[ $file -ef /dev/tc_ns_client ]];then t=1;fi
+ done
+ [[ $f = 1 && $t = 1 ]]
+}
+case "${1:-}" in
+init)
+ if [[ -e /sys/module/klvv_tee ]];then verify;exit;fi
+ test "$(cat /sys/devices/system/cpu/online)" = 0-7
+ test ! -e /sys/bus/platform/devices/trusted_core/driver
+ test ! -e /dev/tc_ns_client
+ if pgrep -x teecd >/dev/null || pgrep -x fingerprint_dae >/dev/null;then exit 1;fi
+ # Bank 26 is shared. The amplifier path also accepts an existing PL061.
+ bank=/sys/bus/amba/devices/fa8ae000.gpio
+ test -d "$bank"
+ if [[ ! -e "$bank/driver" ]]; then
+  if [[ ! -d /sys/module/l420_pa_gpio ]];then insmod ./l420_pa_gpio.ko;fi
+  cmp gpio.id /sys/module/l420_pa_gpio/notes/.note.gnu.build-id
+  if [[ ! -e "$bank/driver" ]];then echo fa8ae000.gpio > /sys/bus/amba/drivers_probe;fi
+ fi
+ for i in {1..40};do [[ -e "$bank/driver" ]] && break;sleep .1;done
+ test "$(readlink -f "$bank/driver")" = /sys/bus/amba/drivers/pl061_gpio
+ test "$(cat "$bank/id")" = 00041061
+ cmp gpio.id /sys/module/l420_pa_gpio/notes/.note.gnu.build-id
+ echo 'kl-fp24: GPIO26 ready'
+ if [[ ! -d /sys/module/klvv_fp ]];then
+  test ! -e /dev/fingerprint
+  test ! -e /sys/bus/platform/devices/fingerprint/driver
+  insmod ./klvv_fp.ko
+ fi
+ cmp fp.id /sys/module/klvv_fp/notes/.note.gnu.build-id
+ for i in {1..40};do if locked /dev/fingerprint;then break;fi;sleep .1;done
+ locked /dev/fingerprint
+ test "$(readlink -f /sys/bus/platform/devices/fingerprint/driver)" = /sys/bus/platform/drivers/klvv-fp
+ echo 'kl-fp24: fingerprint transport ready'
+ insmod ./klvv_tee.ko activate=1
+ for i in {1..20};do if locked /dev/tc_ns_client;then break;fi;sleep .1;done
+ verify;;
+gate) verify;;
+tee|hal)
+ verify
+ for i in {1..75};do if "ready_$1";then exit 0;fi;sleep .2;done
+ echo "L420 fingerprint: $1 not ready" >&2;exit 1;;
+*)exit 2;;
+esac

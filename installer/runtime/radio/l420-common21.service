@@ -1,0 +1,16 @@
+[Unit]
+Description=KLVV RC21 common21
+After=l420-ether.service l420-cores.service l420-graphics.service systemd-udev-trigger.service
+
+ConditionKernelCommandLine=l420.rc1=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.noauto=1
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/bin/bash /run/lab12/common
+RemainAfterExit=yes
+TimeoutStartSec=160s
+[Install]
+WantedBy=multi-user.target

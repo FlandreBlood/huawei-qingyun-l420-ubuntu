@@ -1,0 +1,18 @@
+#!/bin/bash
+# Only on the optional GPU boot entry. Fall through to the original
+# software environment if the live kernel cannot admit our render client.
+set -u
+base=/run/l420-shell20
+params=/sys/module/panfrost/parameters
+if [[ $UID == 1000 && -e $base/armed && -c /dev/dri/renderD128 ]]; then
+ for i in {1..80};do
+  if [[ -r $base/permit ]] && read -r who <"$base/permit" && [[ $who == $$ ]];then
+    source "$base/env"
+    export L420_PAN_TRACE=1
+    echo 'KLVV: using the private EGL provider for GNOME Shell only'
+    break
+  fi
+  sleep .08
+ done
+fi
+exec /usr/bin/gnome-shell --mode=ubuntu

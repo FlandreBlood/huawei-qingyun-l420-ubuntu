@@ -1,0 +1,25 @@
+set -eu
+cd /run/lab10
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+test -e /sys/module/platform_base_addr_info
+test ! -e /sys/module/l420_slimbus
+test "$(cat /sys/module/l420_rc1_clocks/parameters/allow)" = N
+python3 - <<'PY'
+import struct,pathlib as l
+d=l.Path('/proc/device-tree')
+for k,base,size in [('asp_cfg',0xfa54e000,0x400),('slimbus',0xfa550000,0x2000),('sctrl',0xfa89b000,0x1000),('ioc',0xfa89c000,0x1000),('dmac',0xfa54b000,0x1000)]:
+ assert struct.unpack('>II',(d/'audio_mem_info'/(k+'_mem')).read_bytes())==(base,size)
+assert (d/'regulator_ip@0xFFF05000/ip@10/phandle').read_bytes()==(d/'codec_bus/codec-bus-supply').read_bytes()
+print('ASP addresses, supply and board checked')
+PY
+if test -e /sys/module/l420_asp_supply;then cmp -s l420_asp_supply.ko /run/l420-shell20/mod/l420_asp_supply.ko;grep -qx Y /sys/module/l420_asp_supply/parameters/power;else insmod l420_asp_supply.ko power=1;fi
+test -e /sys/bus/platform/devices/e8001000.regulator_ip/driver
+insmod asp_dma.ko
+insmod asp_cfg.ko
+for dev in fa54b000.codec_asp_dmac fa54e000.asp_cfg; do readlink /sys/bus/platform/devices/$dev/driver;done
+grep -iE 'asp|codec_bus' /sys/kernel/debug/regulator/regulator_summary
+grep asp_dma /proc/interrupts || :

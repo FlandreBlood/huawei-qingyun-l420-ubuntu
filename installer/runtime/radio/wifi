@@ -1,0 +1,33 @@
+#!/bin/bash
+source /run/lab12/guard
+test -e /sys/class/bluetooth/hci0
+test -e /sys/module/kl_tcu_cycle
+exec 9>rejoin.lock
+flock -n 9
+(cd desk; sha256sum --quiet -c checked)
+last=0
+fast=0
+while :;do
+ if [[ -e /sys/module/kl_peer ]];then
+  cmp /sys/module/kl_peer/notes/.note.gnu.build-id desk/peer.id
+  while ! grep -qx 4 /sys/module/kl_peer/parameters/air_state;do
+   test -e /sys/module/kl_peer/parameters/air_state
+   sleep 2
+  done
+  echo 'RC21 link closed. Waiting for firmware, DMA and PCI detach.'
+  bash radio-stop >desk-last.log
+  grep -E 'KL-(AIR exit|CYCLE peer released|CYCLE detached)' desk-last.log|tail -3
+  if (( SECONDS-last < 60 ));then fast=$((fast+1));else fast=0;fi
+  if ((fast>=3));then
+   echo 'RC21 repeated short sessions. Waiting before retry.'
+   sleep 45
+   fast=0
+  fi
+ fi
+ test ! -e /sys/module/kl_peer
+ test ! -e /sys/class/net/klscan0
+ grep -qx N /sys/module/kl_tcu_cycle/parameters/stop_bt
+ last=$SECONDS
+ bash desk/start
+ echo 'L420-RC21-NM-READY'
+done

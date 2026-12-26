@@ -5,6 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -f $1 && $(stat -Lc %s "$1") = 4294967296 ]]
+mode=${2:-install}
+case "$mode" in install) profile=0105;; full) profile=0103;; *) exit 2;; esac
+boot=$PWD/tests/vm-boot-direct
+guest=
+if [[ $mode = full && $# = 3 ]];then guest=$(realpath "$3");fi
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/ram-usb" "$d/payload/boot"
@@ -46,7 +51,7 @@ PYTHON
 mkdir -p "$d/vram"
 cp -r "$d"/ram-usb/. "$d/vram/"
 cp installer/install.py "$d/vram/test.py"
-python3 - "$d/vram" <<'PY'
+python3 - "$d/vram" "$mode" <<'PY'
 import sys
 from pathlib import Path
 d=Path(sys.argv[1])
@@ -67,6 +72,7 @@ def power():
 '''+s[s.index('def blk('):]
 s=s.replace('    user = input("New username (lowercase, US keyboard): ")','    user = "vmtest"')
 s=s.replace('    password = prompt_secret()','    password = os.urandom(24).hex()').replace('    if input("Type INSTALL L420 to proceed: ") != "INSTALL L420":','    if False:')
+s=s.replace('if input("Type ERASE L420 to permanently replace the OS and DATA: ") != "ERASE L420":','if False:')
 s=s.replace('print("STOP:", exc)','import traceback; traceback.print_exc(); print("STOP:", exc)')
 p.write_text(s)
 PY
@@ -77,17 +83,20 @@ timeout -k 3 1200 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -smp 4 -m 4
  -nodefaults -display none -serial stdio -monitor none -no-reboot -device virtio-rng-device \
  -drive file=usb.img,if=none,id=d0,format=raw,readonly=on -device virtio-blk-pci,drive=d0 \
  -drive file=factory.raw,if=none,id=d1,format=raw,cache=writeback -device virtio-blk-pci,drive=d1,logical_block_size=4096,physical_block_size=4096 \
- -kernel payload/boot/Image -initrd vram.gz -append "console=ttyAMA0 lab.vm=1 panic=-1 loglevel=4 l420.mode=install" </dev/null >vm.log 2>&1
+ -kernel payload/boot/Image -initrd vram.gz -append "console=ttyAMA0 lab.vm=1 panic=-1 loglevel=4 l420.mode=$mode" </dev/null >vm.log 2>&1
 tail -14 vm.log
 grep -aq "INSTALL COMPLETE" vm.log
 
 dd if=factory.raw of=p2 bs=4096 skip=131328 count=262144 conv=sparse status=none
-debugfs -R 'cat /grub/custom.cfg' p2 2>/dev/null >menu
+cfg=custom.cfg
+if [[ $mode == full ]];then cfg=grub.cfg;fi
+debugfs -R "cat /grub/$cfg" p2 2>/dev/null >menu
 debugfs -R 'dump /l420-ubuntu26/initrd.gz installed.gz' p2 2>/dev/null
 debugfs -R 'dump /l420-ubuntu26/Image installed.kernel' p2 2>/dev/null
 grub-script-check menu
-grep -q 'l420.volume=0105' menu
+grep -q "l420.volume=$profile" menu
 mcopy -i usb.img@@1048576 ::/initrd.gz original.gz
 cmp installed.gz original.gz
 cmp installed.kernel payload/boot/Image
 echo "PASS installed kernel, initramfs and menu"
+if [[ -n $guest ]];then "$boot" "$guest";fi

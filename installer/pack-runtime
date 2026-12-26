@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Build the board overlay from a verified staging tree, never from a running OS."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+here = Path(__file__).resolve().parent
+dest = Path("overlay")
+rt = dest/"usr/lib/l420"
+modules = Path("payload/lib/modules/6.18.68-l420-rc21")
+extra = os.getenv("L420_COMPONENTS")
+dest.mkdir()
+
+
+def take(src, target):
+    if not src.is_file() or src.is_symlink():
+        raise ValueError(f"missing regular file {src.name}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, target)
+    target.chmod(0o755 if os.access(src, os.X_OK) else 0o644)
+
+
+def assets(top, names):
+    for name in names.split():
+        take(Path(top)/name, dest/name)
+
+
+def mod(name):
+    path, = modules.rglob(name+".ko")
+    return path
+
+
+def note(path, out):
+    result = subprocess.check_output(["readelf", "-n", path], env={"LC_ALL": "C", "PATH": os.environ["PATH"]})
+    code, = re.findall(rb"Build ID: ([0-9a-f]{40})\n", result)
+    note = bytes.fromhex("040000001400000003000000474e5500"+code.decode())
+    if note not in path.read_bytes():
+        raise ValueError("unexpected build ID")
+    out.write_bytes(note)
+
+
+for name in ("radio", "ether", "board") + (("gpu", "fp", "sound", "browser") if extra else ()):
+    shutil.copytree(here/"runtime"/name, rt/name)
+take(here/"setup", rt/"setup")
+take(Path("root/usr/bin/busybox"), dest/"opt/l420-ram/busybox")
+assets("oem", """vendor/firmware/hi1105/pilot/bfgx_cfg
+    vendor/firmware/hi1105/pilot/bfgx_and_wifi_cfg vendor/etc/cfg_noah_nr_vb.ini
+    vendor/etc/Open_Source_Software_Notice.txt""")
+for group, names in (
+    ("radio", "rfkill cfg80211 ecc ecdh_generic bluetooth l420_dw4 l420_gpio24 l420_gpio_apb "
+              "l420_kport l420_pins4 l420_pmu_clocks l420_rc1_clocks l420_rc1_gpio kl_tcu_cycle"),
+    ("radio/desk", "kl_peer"),
+    ("ether", "kl_rc0_ack kl_rc0_bus kl_rc0_provider kl_rc0_tcu")):
+    for name in names.split():
+        take(mod(name), rt/group/(name+".ko"))
+note(rt/"radio/desk/kl_peer.ko", rt/"radio/desk/peer.id")
+if not extra:
+    print("Network edition: Ethernet and Hi1105, without local components")
+    sys.exit(0)
+for line in (here/"components.lock").read_text().splitlines():
+    digest, name = line.split()
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("fp","sound","gpu","packages"):
+        raise ValueError("bad component path")
+    target = rt/path
+    take(Path(extra)/path, target)
+    with target.open("rb") as src:
+        if hashlib.file_digest(src, "sha256").hexdigest() != digest:
+            raise ValueError(f"wrong component {name}")
+    target.chmod(0o755 if name == "gpu/pan/egl-test" else 0o644)
+for link, filename in (("libgbm.so", "libgbm.so.1.0.0"), ("libgbm.so.1", "libgbm.so.1.0.0"),
+                       ("libEGL_mesa.so", "libEGL_mesa.so.0.0.0"), ("libEGL_mesa.so.0","libEGL_mesa.so.0.0.0")):
+    (rt/"gpu/pan/lib"/link).symlink_to(filename)
+for module, role in (("klvv_tee", "tee"), ("klvv_fp", "fp"), ("l420_pa_gpio", "gpio")):
+    note(rt/"fp"/(module+".ko"), rt/"fp"/(role+".id"))
+note(mod("snd-soc-core"), rt/"sound/core.id")
+core = rt/"sound/core.id"
+core.write_text(core.read_bytes()[-20:].hex()+"\n")
+assets("oem", """vendor/etc/native_packages.xml vendor/bin/teecd vendor/bin/hw/vendor.huawei.hardware.biometrics.fingerprint@2.1-service
+    usr/bin/hwfp_init.sh usr/bin/fingerprint/opensource/Open_Source_Software_Notice.txt
+    usr/lib/libhwFingerprint.so usr/lib/libfingerprint.so usr/lib/libteec.so.1.0.0 usr/lib/vendor/interface
+    usr/lib/libaudio_utils.so usr/lib/libdsp_interface.so usr/lib/libtinyxml2.so.9
+    usr/lib/libc_secshared.so usr/lib/liblog.so usr/lib/libproperty.so usr/lib/libosalbase.so
+    usr/lib/libhw_3a_processing.so usr/lib/libhw_histen_processing.so
+    etc/dbus-1/system.d/com.huawei.AudioPowerManager.conf etc/dbus-1/system.d/com.huawei.Fingerprint.conf
+    etc/dbus-1/system.d/com.huawei.audioservice.conf etc/udev/rules.d/smartpa.rules
+    system/vendor/bin/a32b3d00-cb57-11e3-9c1a-0800200c9a66.sec""")
+for name in ("Open_Source_Software_Notice.txt audio_vqe_voice_2_channels.bin audio_vqe_voice_6_channels.bin "
+             "config.xml hwaudioservice rsi_config.bin sur_config.bin sws_config.xml tws_config.bin uiconfig.xml").split():
+    assets("oem","usr/share/hw-audio/"+name)
+take(Path("oem/var/log/fp_kirin/fp_kr_config.ini"), rt/"fp/fp_kr_config.ini")
+assets("factory", """usr/lib/biometric-authentication/biometric-authenticationd
+    usr/lib/biometric-authentication/drivers/gdxfp.so
+    usr/lib/biometric-authentication/drivers/extra/gdxfp/libgdxfp.so
+    usr/lib/aarch64-linux-gnu/libbiometric.so.0.0.0
+    etc/dbus-1/system.d/org.ukui.Biometric.conf etc/biometric-auth/ukui-biometric.conf
+    usr/share/polkit-1/actions/org.ukui.biometric.policy""")
+libs = Path("factory/usr/lib/aarch64-linux-gnu")
+for name in ("libssl.so.1.1", "libcrypto.so.1.1"):
+    take(libs/name, rt/"fp/compat"/name)
+for name in ("libicuuc.so.66", "libicudata.so.66", "libxml2.so.2"):
+    lib = (libs/name).resolve()
+    if not lib.is_relative_to(libs.resolve()):
+        raise ValueError("unexpected compatibility library")
+    take(lib, dest/"opt/l420/audio/compat"/name)
+print("Extended edition: verified all local components")

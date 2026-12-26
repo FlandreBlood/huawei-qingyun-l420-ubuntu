@@ -1,0 +1,10 @@
+set -eu
+cd /run/lab10
+for p in /sys/kernel/debug/pinctrl/f8086*/pinmux-pins;do
+ [ "$(sed -n '3,4p' "$p"|grep -c 'MUX UNCLAIMED.*GPIO UNCLAIMED')" = 2 ]
+done
+test ! -e /sys/bus/platform/devices/fa04c000.i2c/driver
+test ! -e /sys/module/l420_dw3
+insmod l420_pins3.ko
+insmod l420_dw3.ko || { rmmod l420_pins3;exit 1; }
+for p in /sys/kernel/debug/pinctrl/f8086*/pins;do head -3 "$p";done

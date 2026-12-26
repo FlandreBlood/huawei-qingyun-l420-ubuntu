@@ -1,0 +1,70 @@
+set -euo pipefail
+cd /run/lab12
+test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
+ac=$(cat /sys/class/power_supply/AC/online)
+cap=$(cat /sys/class/power_supply/BAT0/capacity)
+echo "AC=$ac battery=$cap%"
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" -ge 40 ) ]]
+sha256sum --quiet -c kl-identity
+test -d /sys/class/bluetooth/hci0
+test -d /sys/module/kl_tcu_cycle
+grep -qx N /sys/module/kl_tcu_cycle/parameters/stop_bt
+for m in kl_peer l420_combo l420_rom l420_window l420_bar l420_caps l420_cfg l420_train l420_dbi l420_tcuid l420_fabric l420_ep l420_por l420_tune l420_xw l420_stage l420_chain l420_apb l420_supply l420_refclk plat_1105 wifi_1105;do test ! -e /sys/module/$m;done
+for d in efc00000.pcie_kport_rc hi110x f8500000.smmuv3_hsdt1;do test ! -e /sys/bus/platform/devices/$d/driver;done
+grep -qx N /sys/module/l420_rc1_clocks/parameters/allow
+grep -qx 0 /sys/module/l420_rc1_clocks/refcnt
+grep -aq '^buck_mode=0x0000' /vendor/etc/cfg_noah_nr_vb.ini
+grep -qw lab.stage22=1 /proc/cmdline
+test ! -e /dev/l420ufs0
+test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
+test "$(cat /sys/block/klstage/size)" = 994390016
+test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
+snapshot(){
+ for a in 0xfec1b010 0xfec13004 0xfec17100 0xfec17200 0xfa8ac200 0xfa8ad040;do /opt/l420-ram/busybox devmem $a 8;done
+ grep -w clk_pmu32kb /sys/kernel/debug/clk/clk_summary |awk '{print $1,$2,$3,$5,$9}'
+}
+pre=$(snapshot)
+start=$(dmesg --time-format=raw |awk '/^\[/{t=$0} END{gsub(/^\[ */,"",t);sub(/\].*/,"",t);print t}')
+[[ "$start" =~ ^[0-9]+[.][0-9]+$ ]]
+grep -qw iommu.strict=1 /proc/cmdline
+grep -qw iommu.passthrough=0 /proc/cmdline
+test "$(findmnt -no SOURCE /)" = /dev/klstage
+[[ "$2" =~ ^[01234]$ ]]
+cd /
+sha256sum --quiet -c - <<CHECK
+9be49c5fd2c2554f479a0a42b7e9d51b35dd0539af0e26850b263f8e23cd8b3d  /vendor/firmware/hi1105/pilot/wifi_cfg
+2870f9b5f490c24911f668eb980561b500bcde6afabeab7f4b04232dd57ec681  /vendor/etc/cfg_noah_nr_vb.ini
+CHECK
+cd /run/lab12
+test "$(od -An -tx1 /proc/device-tree/hisi_wifi/hi110x,gpio_sample_low | xargs)" = "00 00 00 01"
+grep -aq "^wlan_wakeup_host_have_reverser=1" /vendor/etc/cfg_noah_nr_vb.ini
+if [[ $6 == 61 ]];then
+ test "$(stat -c "%u:%a:%s" klvv-nv/pa605)" = 0:600:544
+ trap 'rm -f klvv-nv/pa605' EXIT
+fi
+test ! -e /sys/class/net/klscan0
+test -z "$(ls /sys/class/ieee80211)"
+test ! -e /run/udev/rules.d/79-klvv-scan-only.rules
+test ! -e /run/udev/rules.d/79-klvv-scan-only.rules.tmp
+iw reg get|grep -q '^country CN:'
+systemctl is-active --quiet NetworkManager
+(cd desk;sha256sum --quiet -c checked)
+echo "$start" >air.start
+insmod ./desk/kl_peer.ko stock_scan=2 bgscan=1 awake=1 chain_mode=3 rf149=2 ac149=1 txbw=0 wide_listen=1 join_rates=1 count_stats=96 optin=1 bind_test="$4" rom=2 window=1 cfgstage=3 train=2 stage_len="$1" fabric=2 tcuid=2 config_check=1 phase=2 tune=1 por=1 endpoint=1 cycle=1 inspect=1 trial=1 lock_only=1 boot_wifi="$2" transfer="$3" samples="$5" initial="$6" monitor="$7"
+for i in {1..60};do
+ if test -d /sys/class/net/klscan0;then break;fi
+ sleep .1
+done
+test -d /sys/class/net/klscan0
+udevadm settle --timeout=5 || :
+! udevadm info -q property /sys/class/net/klscan0 |grep -qx NM_UNMANAGED=1 || exit 5
+
+for i in {1..150};do
+ state=$(cat /sys/module/kl_peer/parameters/air_state)
+ if [[ $state = 1 || $state = 2 || $state = 4 ]];then break;fi
+ sleep .1
+done
+echo "air_state=$state"
+if [[ "$state" != 1 && "$state" != 2 ]];then dmesg|grep KL- |tail -24;exit 1;fi
+rm -f klvv-nv/air-ssid
+echo 'PASS resident hi1105, radio active'
