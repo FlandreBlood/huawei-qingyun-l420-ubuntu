@@ -4,6 +4,8 @@ Experimental ARM64 board support for the Huawei QingYun L420, KLVV-W5821D, Kirin
 
 ## Offline USB installer preview
 
+Use v0.3.2-preview or later for new media. If option 3 on v0.3.1-preview stopped at `drivers.tar` with `Function not implemented`, keep the original stick and [check the recovery procedure](resume.md). The original OS and data partitions have already been replaced. Stop if data recovery is required.
+
 See [the installer guide](installer.md) for the exact ISO hashes and command. On a Linux host run `./installer/build Ubuntu.iso Kylin-HW.iso NEW_DIRECTORY` as an ordinary user with sudo access. Write the resulting local image to a spare USB drive. The first entry checks compatibility without writing. The second requires AC, a local account and the exact phrase `INSTALL L420` before creating a 32 GiB loop-backed Ubuntu installation alongside the factory OS. Keep an independent recovery disk.
 
 The third entry, `ERASE OS, recovery and DATA`, permanently replaces partitions 3–5 and updates the boot menu after the operator enters `ERASE L420`. It preserves the ESP and boot partition. Only the original five-partition 512 GB KLVV-W5821D layout is eligible. The default checker recognizes an existing direct installation and prevents reinstalling over it.

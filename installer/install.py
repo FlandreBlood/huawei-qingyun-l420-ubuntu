@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import termios
 import uuid
 
@@ -163,31 +164,56 @@ fi
 """
 
 
-def populate(user, password, direct=False, rootid=""):
+def unpack(dest, direct):
+    # The vendor 5.4 installer kernel lacks openat2. Use the static applet
+    # already bundled in the verified base, only on these verified archives.
+    for name in (("drivers.tar", "extras.tar") if direct else ("drivers.tar",)):
+        run("/usr/bin/busybox", "tar", "--numeric-owner", "-xf", MEDIA / name, "-C", dest)
+    require((dest / "usr/lib/modules/6.18.68-l420-rc21/modules.dep").is_file()
+            and (dest / "vendor/firmware/hi1105/pilot/wifi_cfg").is_file(),
+            "missing driver payload")
+    if direct:
+        require((dest / "usr/lib/l420/setup").is_file(), "missing hardware setup")
+
+
+def preflight(direct):
+    print("Testing driver extraction in RAM before any disk writes...")
+    with tempfile.TemporaryDirectory(dir="/tmp") as staging:
+        unpack(Path(staging), direct)
+    print("PASS driver extraction in RAM")
+
+
+def account():
+    user = input("New username (lowercase, US keyboard): ")
+    require(re.fullmatch("[a-z][a-z0-9_-]{0,30}", user) and not any(
+        line.startswith(user + ":") for db in ("/etc/passwd", "/etc/group")
+        for line in Path(db).read_text().splitlines()), "invalid or reserved username")
+    return user, prompt_secret()
+
+
+def populate(user, password, direct=False, rootid="", dest=DEST):
     print("Copying a fresh Ubuntu desktop. Keep power connected.")
     run("rsync", "-aHAXx", "--numeric-ids",
         *("--exclude=/" + x for x in ("dev", "sys", "proc", "run", "tmp", "mnt", "media")),
-        "/", str(DEST) + "/")
+        "/", str(dest) + "/")
     for d in ("dev", "sys", "proc", "run", "tmp", "mnt", "media", "boot"):
-        (DEST / d).mkdir(exist_ok=True)
-    (DEST / "tmp").chmod(0o1777)
-    run("tar", "--numeric-owner", "-xf", MEDIA / "drivers.tar", "-C", DEST)
-    if direct:
-        run("tar", "--numeric-owner", "--no-overwrite-dir", "-xf", MEDIA/"extras.tar", "-C", DEST)
+        (dest / d).mkdir(exist_ok=True)
+    (dest / "tmp").chmod(0o1777)
+    unpack(dest, direct)
     print("Configuring Chinese desktop, input method and local account...")
     with contextlib.ExitStack() as s:
         for d in ("dev", "sys", "proc", "run/media"):
-            s.enter_context(mounted("/" + d, DEST / d, "", True))
-        (DEST / "run/l420-new-root").touch(exist_ok=False)
-        run("chroot", DEST, "/bin/bash", "/run/media/target", user, "direct" if direct else "loop", rootid)
-        run("chroot", DEST, "chpasswd", input=f"{user}:{password}\n".encode())
-    (DEST / "run/l420-new-root").unlink()
-    (DEST / "run/l420-dpkg.log").unlink(missing_ok=True)
-    require(not (DEST / "etc/machine-id").read_bytes(), "machine-id not reset")
+            s.enter_context(mounted("/" + d, dest / d, "", True))
+        (dest / "run/l420-new-root").touch(exist_ok=False)
+        run("chroot", dest, "/bin/bash", "/run/media/target", user, "direct" if direct else "loop", rootid)
+        run("chroot", dest, "chpasswd", input=f"{user}:{password}\n".encode())
+    (dest / "run/l420-new-root").unlink()
+    (dest / "run/l420-dpkg.log").unlink(missing_ok=True)
+    require(not (dest / "etc/machine-id").read_bytes(), "machine-id not reset")
     for name in ("usr/bin/gnome-shell", "usr/lib/systemd/systemd",
                  "usr/lib/aarch64-linux-gnu/fcitx5/libwowtype.so",
                  "home/" + user + "/.config/user-dirs.dirs"):
-        require((DEST / name).is_file(), "incomplete target")
+        require((dest / name).is_file(), "incomplete target")
     os.sync()
 
 
@@ -272,11 +298,8 @@ def main():
         print("Driver pack:", (MEDIA/"edition").read_text().strip())
     else:
         print("Adds a 32 GiB Ubuntu file to DATA. No repartitioning. Back up first.")
-    user = input("New username (lowercase, US keyboard): ")
-    require(re.fullmatch("[a-z][a-z0-9_-]{0,30}", user) and not any(
-        line.startswith(user + ":") for db in ("/etc/passwd", "/etc/group")
-        for line in Path(db).read_text().splitlines()), "invalid or reserved username")
-    password = prompt_secret()
+    preflight(full)
+    user, password = account()
     if full:
         if input("Type ERASE L420 to permanently replace the OS and DATA: ") != "ERASE L420":
             print("Cancelled. Nothing written.")

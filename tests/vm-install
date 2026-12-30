@@ -50,7 +50,7 @@ if not raw.exists():
 PYTHON
 mkdir -p "$d/vram"
 cp -r "$d"/ram-usb/. "$d/vram/"
-cp installer/install.py "$d/vram/test.py"
+cat tests/installer-abi.py installer/install.py >"$d/vram/test.py"
 python3 - "$d/vram" "$mode" <<'PY'
 import sys
 from pathlib import Path
@@ -71,7 +71,7 @@ def power():
 
 '''+s[s.index('def blk('):]
 s=s.replace('    user = input("New username (lowercase, US keyboard): ")','    user = "vmtest"')
-s=s.replace('    password = prompt_secret()','    password = os.urandom(24).hex()').replace('    if input("Type INSTALL L420 to proceed: ") != "INSTALL L420":','    if False:')
+s=s.replace('    return user, prompt_secret()','    return user, os.urandom(24).hex()').replace('    if input("Type INSTALL L420 to proceed: ") != "INSTALL L420":','    if False:')
 s=s.replace('if input("Type ERASE L420 to permanently replace the OS and DATA: ") != "ERASE L420":','if False:')
 s=s.replace('print("STOP:", exc)','import traceback; traceback.print_exc(); print("STOP:", exc)')
 p.write_text(s)

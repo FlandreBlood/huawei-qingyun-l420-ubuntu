@@ -88,7 +88,7 @@ class DirectGuards(unittest.TestCase):
             with contextlib.ExitStack() as s:
                 s.enter_context(patch.dict(sys.modules, {"full": full}))
                 for name, value in dict(identify=Path("/dev/fake"), inspect="0105"+"dd"*44,
-                                        free_paths=None, power=True, prompt_secret="fake",
+                                        free_paths=None, power=True, preflight=None, prompt_secret="fake",
                                         output="squashfs").items():
                     s.enter_context(patch.object(inst,name,return_value=value))
                 s.enter_context(patch.object(inst.os, "geteuid", return_value=0))

@@ -1,0 +1,60 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Debian 13. Run as the desktop user. Offline, add-only, no block writes.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 077
+die() { echo "STOP - $*" >&2; exit 1; }
+[[ $EUID -ne 0 ]] || die "请用普通用户执行，无需 sudo 运行脚本。"
+work=$(mktemp -d)
+trap 'rm -f -- "$work/fix.cfg" "$work/fix.gz"; rmdir -- "$work"' EXIT
+base64 -d >"$work/fix.cfg" <<'DATA'
+@CFG@
+DATA
+base64 -d >"$work/fix.gz" <<'DATA'
+@GZ@
+DATA
+check_fix() {
+    (cd -- "$1" && sha256sum -c --quiet - <<'END'
+@SUMS@
+END
+    )
+}
+check_fix "$work" || die "修复包损坏，请重新下载。"
+mapfile -t devs < <(lsblk -rpn -o PATH,LABEL,TYPE,FSTYPE,TRAN | awk '$2=="L420KIT" && $3=="part" && $4=="vfat" {print $1}')
+[[ ${#devs[@]} == 1 ]] || die "请只接入一只 L420KIT 安装盘，等几秒再试。"
+dev=${devs[0]}
+[[ $dev =~ ^/dev/sd[a-z]+1$ && -b $dev ]] || die "不支持的设备路径。"
+sys=/sys/class/block/${dev##*/}
+[[ $(readlink -f "$sys") =~ /usb[0-9]+/ && $(cat "$sys/start") == 2048 &&
+   $(cat "$sys/size") == 8386560 ]] || die "未找到对应的原版 USB 分区。"
+echo "已识别 $dev  L420KIT"
+if ! findmnt -nr -S "$dev" >/dev/null; then
+    command -v udisksctl >/dev/null && udisksctl mount -b "$dev" ||
+        die "请先用文件管理器挂载 U 盘，再运行本脚本。"
+fi
+mapfile -t paths < <(findmnt -nr -S "$dev" -o TARGET)
+[[ ${#paths[@]} == 1 ]] || die "U 盘挂载点不唯一。"
+mountpoint=$(printf '%b' "${paths[0]}")
+cd -- "$mountpoint"
+[[ $(findmnt -nr -M . -o MAJ:MIN) == "$(cat "$sys/dev")" &&
+   $(findmnt -nr -M . -o FSTYPE) == vfat ]] || die "挂载设备不符。"
+echo "核对原版 U 盘和全部安装文件，可能需要几分钟…"
+sha256sum -c --quiet - <<'END' || die "版本不符，请保留原盘。"
+00fd4d576713bb66388d1f1da136f5025bf05063c0f1999ff2291c8cc0779071  l420.sha
+fd523e22a4be68710d7e9a38b86961108f6cd9505efb745e8805c1acd0aaf7ca  casper/initrd.lz
+END
+sha256sum -c --quiet l420.sha || die "安装文件损坏。"
+for file in fix.gz fix.cfg; do
+    if [[ -e $file ]]; then
+        cmp -s "$work/$file" "$file" || die "已有不同的 $file，未覆盖。"
+    fi
+done
+for file in fix.gz fix.cfg; do
+    if [[ ! -e $file ]]; then
+        (set -C; cat "$work/$file" > "$file") || die "无法新增 $file，请检查写入权限。"
+    fi
+done
+sync -f .
+check_fix . || die "U 盘回读错误。"
+echo 'PASS L420 USB RESUME - 请安全弹出 U 盘。华为按 F12 选 U 盘，菜单按 c，输入 configfile /fix.cfg 并回车。'

@@ -103,6 +103,11 @@ def install(ctx, dev, token, user, password):
     require(profile.startswith("0103") and profile.endswith(uuid.UUID(rootid).hex), "root geometry")
     with ctx.mounted(root, ctx.DEST, "rw,noatime"):
         ctx.populate(user, password, direct=True, rootid=rootid)
+    finish(ctx, dev, profile, boot_id, rootid, expected)
+
+
+def finish(ctx, dev, profile, boot_id, rootid, expected):
+    boot, root = str(dev)+"2", str(dev)+"3"
     ctx.run("e2fsck", "-fn", root)
     with dev.open("rb") as disk:
         for pos, data in expected.items():
