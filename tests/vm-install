@@ -11,7 +11,15 @@ boot=$PWD/tests/vm-boot-direct
 guest=
 if [[ $mode = full && $# = 3 ]];then guest=$(realpath "$3");fi
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
+cleanup() {
+ if (( $? != 0 ));then
+  for log in "$d/vm.log" "$d/boot.log";do
+   if [[ -s $log ]];then tail -n 50 "$log";fi
+  done
+ fi
+ rm -rf "$d"
+}
+trap cleanup EXIT
 mkdir -p "$d/ram-usb" "$d/payload/boot"
 ln -s "$(realpath "$1")" "$d/usb.img"
 mcopy -i "$d/usb.img@@1048576" ::/Image "$d/payload/boot/Image"

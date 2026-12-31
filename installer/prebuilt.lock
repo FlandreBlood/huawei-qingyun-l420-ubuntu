@@ -1,0 +1,5 @@
+9dd3bfc03bb6115bc871d3c227cc5e4acebc67604d6ddecd11cfd6acb390978e l420-driver-kit_0.1.1-1_arm64.deb https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download/v0.1.1-preview/l420-driver-kit_0.1.1-1_arm64.deb
+41eb7c225059911f2099873a8f108384b7105771adfbcd7300518b4c42923c3b kl_ufs_stage.ko https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download/v0.2.1-preview/kl_ufs_stage.ko
+d930b43a5376c8d3633946da95839b04457eef106d2a7ed6fbaca3bbea9d12d1 kl26_lid.ko https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download/v0.4.0-preview/kl26_lid.ko
+0af970dfa4d067da40e5fb59a7a65c20f90d1a8857ad0c2611979bd092a899a3 l420_bl.ko https://github.com/FlandreBlood/huawei-qingyun-l420-ubuntu/releases/download/v0.4.0-preview/l420_bl.ko
+3ecc63922b7795eb23fdc449ff9396f9114cb3cf186d6f5b53ad4cc3ebfbb11f mozilla.asc https://packages.mozilla.org/apt/repo-signing-key.gpg

@@ -5,7 +5,9 @@ set -- kms
 ac=$(cat /sys/class/power_supply/AC/online)
 cap=$(cat /sys/class/power_supply/BAT0/capacity)
 echo "AC=$ac battery=$cap%"
-[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" -ge 40 ) ]]
+# Bring-up thresholds used to block everyday boots below 40%.
+# Retain the board's critical-battery boundary (UPower 5%) and AC override.
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" =~ ^([6-9]|[1-9][0-9]|100)$ ) ]]
 test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
 test ! -e /sys/module/l420_tsens
 grep -qw lab.stage22=1 /proc/cmdline
@@ -106,12 +108,13 @@ if [[ "$1" == features || "$1" == init || "$1" == drm || "$1" == egl || "$1" == 
   udevadm settle --timeout=4
   test -c /dev/dri/renderD128
   test "$(readlink -f /sys/class/drm/renderD128/device)" = "$(readlink -f "$gpu")"
+  # GDM has not started. Give only the check process access to KMS and render nodes.
   timeout -k 2 20 bash -ec '
     cd /run/l420-shell20/pan
     ulimit -c 0
     echo $$ >/sys/module/panfrost/parameters/klvv_pid
     source ../env
-    exec setpriv --reuid=@LOGIN@ --regid=@LOGIN@ --init-groups ./egl-test kms'
+    exec setpriv --reuid=@LOGIN@ --regid=@LOGIN@ --groups=video,render ./egl-test kms'
   echo 0 > /sys/module/panfrost/parameters/klvv_pid
   sleep .5
   grep -qx 0 /sys/module/panfrost/parameters/klvv_failed

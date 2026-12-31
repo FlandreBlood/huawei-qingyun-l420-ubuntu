@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build release assets from an audited Git tree and four hash-pinned inputs only.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+[[ $# == 2 && $EUID != 0 ]] || { echo "Usage: tools/package-usb PREBUILT NEW_DIRECTORY" >&2;exit 2; }
+input=$(realpath -e -- "$1")
+dest=$(realpath -m -- "$2")
+cd "$(dirname "$0")/.."
+name=l420-usb-kit-v0.4.0-preview
+tree=$(git rev-parse --verify HEAD)
+epoch=$(git show -s --format=%ct "$tree")
+mkdir -- "$dest"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+root=$tmp/$name
+mkdir -p "$root/prebuilt"
+git archive "$tree" -- make-usb installer docs README.md \
+ LICENSE NOTICE.md CONTRIBUTING.md tools drivers kernel packaging Makefile | tar -xf - -C "$root"
+[[ -x $root/make-usb && ! -e $root/installer/recovery ]]
+grep -Fq 'v0.4.0-preview' "$root/installer/menu.cfg"
+while read -r sum file _;do
+ case "$file" in
+  l420-driver-kit_0.1.1-1_arm64.deb|kl_ufs_stage.ko|kl26_lid.ko|l420_bl.ko) ;;
+  mozilla.asc) continue;;
+  *) exit 1;;
+ esac
+ [[ -f $input/$file && ! -L $input/$file ]]
+ install -m644 "$input/$file" "$root/prebuilt/"
+ printf '%s  %s\n' "$sum" "$root/prebuilt/$file" |sha256sum --strict -c -
+done <"$root/installer/prebuilt.lock"
+[[ $(find "$root/prebuilt" -type f |wc -l) == 4 ]]
+[[ -z $(find "$root" ! -type f ! -type d -print -quit) ]]
+cp "$root"/prebuilt/{kl26_lid,l420_bl}.ko "$dest/"
+cd "$dest"
+tar --format=gnu --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+ --mode='u+rw,go+r,go-w,a+X' -C "$tmp" -cf - "$name" |gzip -n >"$name.tar.gz"
+sha256sum "$name.tar.gz" kl26_lid.ko l420_bl.ko > SHA256SUMS
+sha256sum --strict -c SHA256SUMS

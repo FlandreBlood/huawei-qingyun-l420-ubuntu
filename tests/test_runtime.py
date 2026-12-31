@@ -37,7 +37,7 @@ class BoardRuntime(unittest.TestCase):
             self.assertNotRegex(name, r"(?i)\.(db|key|cred|log|nmconnection|pem|pcap)$")
             names.add(name)
         self.assertTrue({"radio/rfcomm.ko","fp/klvv_tee.ko","gpu/mod/panfrost.ko","gpu/pan/egl-test",
-                         "sound/l420_pa.ko","packages/firefox.deb"} <= names)
+                         "sound/l420_pa.ko"} <= names)
 
     def test_no_device_state(self):
         for path in RUNTIME.rglob("*"):
@@ -59,3 +59,31 @@ class BoardRuntime(unittest.TestCase):
         self.assertTrue(menu.startswith("set default=0\n"))
         self.assertIn("ERASE",menu)
         self.assertIn("L420_COMPONENTS", (ROOT/"pack-runtime").read_text())
+
+    def test_early_graphics_and_cursor(self):
+        target = (ROOT/"target").read_text()
+        load = (RUNTIME/"gpu/load").read_text()
+        self.assertIn("--groups=video,render ./egl-test kms", load)
+        self.assertNotIn("--init-groups ./egl-test", load)
+        self.assertIn("-G sudo,adm,plugdev ", target)
+        self.assertIn(r"\nMUTTER_DEBUG_DISABLE_HW_CURSORS=1\n",target)
+        self.assertIn(r"\nEnvironment=MUTTER_DEBUG_DISABLE_HW_CURSORS=1\n",target)
+        subprocess.run(["bash","-n",ROOT/"target"],check=True)
+
+    def test_audio_inputs(self):
+        pack = (ROOT/"pack-runtime").read_text()
+        self.assertEqual(set(re.findall(r'odm/etc/audio/nxp/([\w]+\.xml)', pack)), {
+            "TAURUS_user_defined_scene.xml",
+            "TAURUS_tfa9874_tfa9874_smartpa_algo.xml",
+            "tfa9874_tfa9874_configs.xml"})
+        self.assertLess(pack.index("if not extra:"), pack.index("odm/etc/audio/nxp/"))
+
+    def test_kit_visibility_is_scoped(self):
+        lines = (ROOT/"target").read_text().splitlines()
+        rule, = [line for line in lines if 'UDISKS_IGNORE}="0"' in line]
+        for token in ('SUBSYSTEM=="block"', 'DEVTYPE}=="partition"', 'ID_BUS}=="usb"',
+                      'ATTRS{removable}=="1"', 'ID_PART_ENTRY_SCHEME}=="dos"',
+                      'ID_PART_ENTRY_TYPE}=="0xef"', 'ID_FS_TYPE}=="vfat"',
+                      'ID_FS_LABEL}=="L420KIT"'):
+            self.assertIn(token,rule)
+        self.assertTrue(any('KERNEL=="klstage", ENV{UDISKS_IGNORE}="1"' in s for s in lines))

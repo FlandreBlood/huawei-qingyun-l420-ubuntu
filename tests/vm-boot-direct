@@ -31,6 +31,13 @@ test -s /etc/machine-id
 test -f /home/vmtest/.config/environment.d/90-l420-input.conf
 test -d /home/vmtest/Pictures && test -d /home/vmtest/Downloads
 test -x /usr/bin/gnome-shell
+# Reproduce the L420's OF alias. A virt guest has no matching physical device.
+modalias='of:NreplicatorT(null)Carm,coresight-replicator'
+modprobe -R "$modalias" |grep -qx coresight_replicator
+actions=$(modprobe -b -n -v "$modalias")
+test -z "$actions"
+test ! -d /sys/module/coresight_replicator
+echo VM-CORESIGHT-PASS
 test -f /usr/lib/aarch64-linux-gnu/fcitx5/libwowtype.so
 grep -q '^LANG=zh_CN.UTF-8' /etc/locale.conf
 grep -q 'DefaultIM=wowtype' /home/vmtest/.config/fcitx5/profile
@@ -43,7 +50,30 @@ test "$(cat /etc/l420-root-id)" = "L420-ROOT-$(findmnt -no UUID /)"
 (cd /run/lab12;sha256sum -c --quiet auto.sha)
 (cd /run/l420-ether;sha256sum -c --quiet checked)
 for service in l420-ether l420-common21 l420-bt21 l420-wifi21;do systemctl is-enabled "$service";done
+test -x /usr/bin/mpv
+test -e /usr/share/applications/firefox.desktop
+test -x /usr/lib/firefox/firefox-bin
+test -s /etc/apt/keyrings/l420-mozilla.asc
+test -s /etc/apt/sources.list.d/l420-mozilla.sources
+test -s /etc/systemd/system/l420-wifi21.service.d/80-l420-wifi-stop.conf
+test -s /etc/udev/rules.d/99-l420-kit.rules
+grep -qx 'ActiveByDefault=True' /home/vmtest/.config/fcitx5/config
+grep -qx 'vo=wlshm,x11' /home/vmtest/.config/mpv/mpv.conf
+grep -q 'video/mp4=mpv.desktop' /home/vmtest/.config/mimeapps.list
+grep -qx 'MUTTER_DEBUG_DISABLE_HW_CURSORS=1' /etc/environment
+test "$(readlink /etc/localtime)" = /usr/share/zoneinfo/Asia/Shanghai
+grep -qx 'DAEMON_OPTS="-F 1 -s"' /etc/default/chrony
+test "$(systemctl is-enabled suspend.target || :)" = masked
+systemctl is-enabled l420-lid26.service
+(cd /usr/local/lib/l420-lid26; sha256sum --quiet -c modules.sha)
+export GSETTINGS_BACKEND=memory XDG_CURRENT_DESKTOP=ubuntu:GNOME
+test "$(gsettings get org.gnome.desktop.session idle-delay)" = "uint32 300"
+test "$(gsettings get org.gnome.desktop.screensaver lock-enabled)" = true
+test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type)" = "'nothing'"
+apps=$(gsettings get org.gnome.shell favorite-apps)
 if [[ -d /run/lab10 ]];then
+ [[ $apps == *klvv-firefox.desktop* ]]
+ test -s /odm/etc/audio/nxp/TAURUS_user_defined_scene.xml
  (cd /run/lab10;sha256sum -c --quiet checked)
  (cd /run/l420-shell20/mod;sha256sum -c --quiet ../modules.sha256)
  (cd /run/l420-shell20/pan;sha256sum -c --quiet checked)
@@ -62,6 +92,12 @@ if [[ -d /run/lab10 ]];then
   if grep 'not found' /run/deps;then exit 1;fi
  done
  echo VM-EXTENDED-PASS
+else
+ [[ $apps == *firefox.desktop* && $apps != *klvv-firefox.desktop* ]]
+ test ! -d /usr/lib/l420/gpu
+ test ! -d /usr/lib/l420/fp
+ test ! -d /usr/lib/l420/sound
+ echo VM-PUBLIC-PASS
 fi
 echo VM-INSTALLED-PASS
 EOF
@@ -75,5 +111,5 @@ timeout -k 4 480 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -smp 4 -m 40
  -device ufs,id=hba,serial=klvm -drive file=factory.raw,if=none,id=cache,format=raw,snapshot=on \
  -device ufs-lu,bus=hba,drive=cache,lun=3 -kernel installed.kernel -initrd boot-vm.gz \
  -append "console=ttyAMA0 lab.vm=1 $flags panic=-1 loglevel=5 systemd.unit=multi-user.target systemd.gpt_auto=0 systemd.show_status=1 systemd.default_timeout_start_sec=40s" </dev/null >boot.log 2>&1
-grep -aE 'VM-INSTALLED|VM-EXTENDED|FAIL|L420 STOP|I/O error|not found|EXT4-fs error|Oops' boot.log|cut -c1-148|tail -16 || :
+grep -aE 'VM-INSTALLED|VM-EXTENDED|VM-PUBLIC|VM-CORESIGHT|FAIL|L420 STOP|I/O error|not found|EXT4-fs error|Oops' boot.log|cut -c1-148|tail -16 || :
 grep -aq 'VM-INSTALLED-PASS' boot.log

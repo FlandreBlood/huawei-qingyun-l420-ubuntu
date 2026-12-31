@@ -2,3 +2,9 @@
 0=Control+space
 1=Zenkaku_Hankaku
 2=Hangul
+
+[Behavior]
+ActiveByDefault=True
+ShareInputState=All
+AllowInputMethodForPassword=False
+ShowPreeditForPassword=False

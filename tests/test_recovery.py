@@ -12,9 +12,9 @@ from unittest.mock import patch
 from test_installer import inst, ROOT
 from test_full_install import full
 
-with patch.object(sys, "path", [str(ROOT/"installer/recovery"), str(ROOT/"tools"), *sys.path]), \
+with patch.object(sys, "path", [str(ROOT/"tests"), str(ROOT/"tools"), *sys.path]), \
      patch.dict(sys.modules, {"install": inst, "full": full}):
-    import resume
+    import legacy_resume as resume
 
 
 class Resume(unittest.TestCase):

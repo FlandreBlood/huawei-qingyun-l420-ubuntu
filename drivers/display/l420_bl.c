@@ -27,7 +27,7 @@ static int update(struct backlight_device *bd)
 {
  struct bl *b=bl_get_data(bd);
  u32 high=clamp_t(int,bd->props.brightness,0,LEVELS)+MIN_TICKS;
- u32 cfg=high<<16 | (PERIOD-high);
+ u32 cfg=backlight_is_blank(bd) ? PERIOD : (high<<16 | (PERIOD-high));
  if (!ready(b)) return -ENODEV;
  writel(cfg,b->p+0x108);
  return readl(b->p+0x108)==cfg?0:-EIO;

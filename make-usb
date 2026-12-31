@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# The result is a regular file. Selecting and writing a USB drive is a separate step.
+set -euo pipefail
+here=$(cd "$(dirname "$0")"; pwd)
+if [[ $# == 0 ]];then
+ set -- "$HOME/Downloads/ubuntu-26.04.1-desktop-arm64.iso" \
+ "$HOME/Downloads/Kylin-Desktop-V10-SP1-2403-update1-Wayland-Release-Retail-HW-kirin9006c-20240910-ARM64.iso"
+fi
+if [[ $# == 2 ]];then set -- "$@" "$HOME/L420-USB-v0.4.0-preview";fi
+if [[ $# != 3 || $EUID == 0 ]];then
+ echo '请用普通用户运行 ./make-usb [Ubuntu.iso 麒麟华为专版.iso [新输出目录]]' >&2
+ exit 2
+fi
+for file in "$1" "$2";do
+ if [[ ! -f $file ]];then echo "找不到 ISO 文件 $file" >&2;exit 2;fi
+done
+if [[ -e $3 || -L $3 ]];then
+ echo "输出目录已存在。请指定一个新目录，已有文件不会被覆盖。 $3" >&2;exit 2
+fi
+echo '仅生成本地镜像。完成后请用「磁盘」将 .img 恢复到可清空的 U 盘。'
+exec "$here/installer/build" "$@"

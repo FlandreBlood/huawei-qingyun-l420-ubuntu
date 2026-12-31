@@ -1,0 +1,23 @@
+[Unit]
+Description=QingYun L420 lid switch and panel blanking
+After=local-fs.target systemd-udev-trigger.service l420-common21.service
+ConditionKernelVersion=6.18.68-l420-rc21
+ConditionKernelCommandLine=lab.stage22=1
+ConditionKernelCommandLine=!lab.vm=1
+ConditionKernelCommandLine=!l420.basic=1
+ConditionKernelCommandLine=!l420.noauto=1
+ConditionKernelCommandLine=!lab.nolid=1
+ConditionPathExists=!/etc/l420-disable-lid
+ConditionPathExists=/sys/module/l420_gpio24
+ConditionPathExists=/sys/module/l420_hid
+ConditionPathExists=/sys/class/backlight/l420_panel/brightness
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/bin/bash /usr/local/lib/l420-lid26/start
+TimeoutStartSec=15
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

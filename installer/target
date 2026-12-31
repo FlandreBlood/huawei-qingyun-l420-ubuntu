@@ -23,7 +23,6 @@ printf '127.0.1.1 l420-ubuntu\n' >>/etc/hosts
 root=/dev/loop0
 if [[ $2 = direct ]];then
  root=/dev/klstage
-
 fi
 printf '%s / ext4 defaults,noatime,errors=remount-ro 0 0\n' "$root" >/etc/fstab
 printf 'LANG=zh_CN.UTF-8\nLANGUAGE=zh_CN:zh:en\n' >/etc/locale.conf
@@ -55,13 +54,68 @@ for unit in ssh.socket ssh.service snap.prompting-client.daemon.service;do
 done
 ln -snf /dev/null /etc/systemd/user/snap.prompting-client.daemon.service
 ln -snf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
-printf '\nLIBGL_ALWAYS_SOFTWARE=1\nMUTTER_DEBUG_FORCE_KMS_MODE=simple\n' >>/etc/environment
+printf '\nLIBGL_ALWAYS_SOFTWARE=1\nMUTTER_DEBUG_FORCE_KMS_MODE=simple\nMUTTER_DEBUG_DISABLE_HW_CURSORS=1\n' >>/etc/environment
 mkdir -p /etc/systemd/system/gdm.service.d
-printf '[Service]\nEnvironment=LIBGL_ALWAYS_SOFTWARE=1 MUTTER_DEBUG_FORCE_KMS_MODE=simple\n' >/etc/systemd/system/gdm.service.d/l420.conf
+printf '[Service]\nEnvironment=LIBGL_ALWAYS_SOFTWARE=1 MUTTER_DEBUG_FORCE_KMS_MODE=simple\nEnvironment=MUTTER_DEBUG_DISABLE_HW_CURSORS=1\n' >/etc/systemd/system/gdm.service.d/l420.conf
 test -x /usr/bin/gnome-shell
 test -f /usr/lib/aarch64-linux-gnu/fcitx5/libwowtype.so
 test -z "$(find /etc/ssh -name 'ssh_host_*' 2>/dev/null || :)"
 test -z "$(find /etc/NetworkManager/system-connections -type f 2>/dev/null || :)"
+# Fresh installs only. Do not import desktop files, profiles or runtime state.
+units=/etc/systemd/system
+install -d /etc/udev/rules.d
+# Keep screen blanking and locking, but do not enter the unsafe s2idle path.
+install -Dm644 /run/media/desktop/80-l420-sleep.conf /etc/systemd/sleep.conf.d/80-l420-sleep.conf
+install -Dm644 /run/media/desktop/80-l420-lid.conf /etc/systemd/logind.conf.d/80-l420-lid.conf
+for mode in sleep suspend hibernate hybrid-sleep suspend-then-hibernate;do
+ ln -sfn /dev/null "$units/$mode.target"
+done
+schemas=/usr/share/glib-2.0/schemas
+defaults=$schemas/99_l420.gschema.override
+install -m644 /run/media/desktop/l420.gschema.override "$defaults"
+cat /run/media/desktop/software.gschema.override >>"$defaults"
+glib-compile-schemas --strict "$schemas"
+# Without a kernel RTC the drift file can preserve the last known time.
+if [[ -f /etc/default/chrony ]];then
+ sed -i 's/^DAEMON_OPTS="-F 1"$/DAEMON_OPTS="-F 1 -s"/' /etc/default/chrony
+fi
+if [[ -f /usr/share/zoneinfo/Asia/Shanghai ]];then
+ ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+fi
+echo 'SUBSYSTEM=="block", KERNEL=="klstage", ENV{UDISKS_IGNORE}="1"' >/etc/udev/rules.d/71-l420-ufs.rules
+cat > /etc/udev/rules.d/99-l420-kit.rules <<'RULE'
+# Only expose this installer on removable USB. Keep internal EFI and UFS hidden.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_BUS}=="usb", ATTRS{removable}=="1", ENV{ID_PART_ENTRY_SCHEME}=="dos", ENV{ID_PART_ENTRY_TYPE}=="0xef", ENV{ID_FS_TYPE}=="vfat", ENV{ID_FS_LABEL}=="L420KIT", ENV{UDISKS_IGNORE}="0"
+RULE
+install -Dm644 /run/media/desktop/mpv.conf /etc/skel/.config/mpv/mpv.conf
+install -m644 /run/media/desktop/mimeapps.list /etc/skel/.config/mimeapps.list
+for file in /usr/bin/mpv /usr/lib/firefox/firefox-bin /usr/share/applications/{firefox,mpv,org.gnome.Loupe,org.gnome.Papers}.desktop;do
+ test -s "$file" || { echo "Missing desktop component: $file";exit 1; }
+done
+# Updates use the same publisher as the pinned browser. Restrict the key
+# to this one source and exclude unrelated packages from that repository.
+install -Dm644 /run/media/desktop/mozilla.asc /etc/apt/keyrings/l420-mozilla.asc
+cat >/etc/apt/sources.list.d/l420-mozilla.sources <<'EOF'
+Types: deb
+URIs: https://packages.mozilla.org/apt
+Suites: mozilla
+Components: main
+Architectures: arm64
+Signed-By: /etc/apt/keyrings/l420-mozilla.asc
+EOF
+cat >/etc/apt/preferences.d/22-l420-firefox <<'EOF'
+Package: firefox firefox-l10n-zh-cn
+Pin: origin packages.mozilla.org
+Pin-Priority: 700
+
+Package: firefox firefox-l10n-zh-cn
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+Package: *
+Pin: origin packages.mozilla.org
+Pin-Priority: -1
+EOF
 useradd -m -s /bin/bash -G sudo,adm,plugdev "$1"
 if [[ $2 = direct ]];then
  /bin/bash /usr/lib/l420/setup "$1" "$3"

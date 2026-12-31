@@ -12,7 +12,11 @@ for path in . EFI/BOOT EFI/kylin boot/grub; do cp "$here/menu.cfg" "$m/$path/gru
 cp original/casper/vmlinuz "$m/casper/"
 cp -L --reflink=auto base.sq "$m/"
 cp payload/boot/Image "$m/"
-cp "$here"/{profile,config,fcitx5.conf,input.env,packages.lock,install.py,full.py,target} "$here"/../tools/{probe.py,ufs_profile.py} "$m/"
+cp "$here"/{profile,config,fcitx5.conf,input.env,install.py,full.py,target} "$here"/../tools/{probe.py,ufs_profile.py} "$m/"
+cat "$here/packages.lock" "$here/media.lock" >"$m/packages.lock"
+mkdir "$m/desktop"
+cp "$here"/desktop/{80-l420-lid.conf,80-l420-sleep.conf,l420.gschema.override,software.gschema.override,mimeapps.list,mpv.conf} "$m/desktop/"
+cp transfer/mozilla.asc "$m/desktop/"
 while read -r sha name url; do
  printf '%s  transfer/%s\n' "$sha" "$name" |sha256sum --quiet -c -
  cp -L "transfer/$name" "$m/debs/"

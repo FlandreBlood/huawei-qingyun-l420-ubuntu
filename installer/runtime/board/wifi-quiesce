@@ -1,0 +1,30 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# This must run after the user-space reconnect loop has released rejoin.lock.
+# kl_peer holds both RC1 and TCU4 device locks for the life of its worker.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+peer=/sys/module/kl_peer
+[[ -d $peer ]] || exit 0
+cd /run/lab12
+[[ $(stat -c %u:%a .) == 0:700 && $(findmnt -no FSTYPE -T .) == tmpfs ]]
+[[ $(uname -r) == 6.18.68-l420-rc21 && $(cat /sys/class/dmi/id/product_name) == 'HUAWEI QingYun L420 KLVV-W5821D' ]]
+exec 9>rejoin.lock
+flock -w 3 9
+[[ -d $peer ]] || exit 0
+cmp "$peer/notes/.note.gnu.build-id" desk/peer.id
+sha256sum --quiet -c - <<'SUM'
+0dc36d6df9910d8750baa8279dc00181ccaf0a1ce4ae459ebdf35865b1e91f83  radio-stop
+SUM
+# Disconnect only this radio, leaving the wired path and Bluetooth intact.
+if [[ -d /sys/class/net/klscan0 ]] && ! grep -qx 0 "$peer/parameters/armed";then
+ timeout -k 1 6 nmcli -w 4 device disconnect klscan0 >/dev/null 2>&1 || :
+fi
+# Use the board driver's checked stop procedure, never force module removal.
+# radio-stop also waits for the controller, DMA and module reference count.
+bash radio-stop > /run/lab12/wifi-quiesce.log
+[[ ! -e $peer && ! -e /sys/class/net/klscan0 ]]
+[[ ! -L /sys/bus/platform/devices/f8500000.smmuv3_hsdt1/driver ]]
+[[ ! -e /sys/bus/pci/devices/0001:01:00.0 ]]
+echo 'L420 Wi-Fi stopped, RC1 and TCU4 released'

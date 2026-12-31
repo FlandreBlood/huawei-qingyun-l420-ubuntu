@@ -19,12 +19,20 @@ manifest(){
 }
 install -m755 board/cores /opt/l420-ram/
 for file in board/*.service ether/*.service radio/*.service;do enable "$file";done
+# Release the Wi-Fi worker's host and translation-unit locks on stop.
+install -m755 board/wifi-quiesce /usr/lib/l420/wifi-quiesce
+install -Dm644 board/80-l420-wifi-stop.conf "$units/l420-wifi21.service.d/80-l420-wifi-stop.conf"
 manifest ether checked
 manifest radio/desk checked
 manifest radio auto.sha
-echo 'SUBSYSTEM=="block", KERNEL=="klstage", ENV{UDISKS_IGNORE}="1"' >/etc/udev/rules.d/71-l420-ufs.rules
 echo 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNEL!="card*-*", TAG+="seat", TAG+="master-of-seat", TAG+="uaccess"' >/etc/udev/rules.d/71-l420-vg0.rules
 ln -snf /dev/null "$units/NetworkManager-wait-online.service"
+# Install for both public and extended direct roots. Basic boot keeps the original PWM.
+cmp lid/original.ko /usr/lib/modules/6.18.68-l420-rc21/extra/l420/l420_bl.ko
+(cd lid; sha256sum kl26_lid.ko l420_bl.ko original.ko l420_bl.id original.id >modules.sha)
+install -d -m755 /usr/local/lib/l420-lid26
+install -m644 lid/{*.ko,*.id,modules.sha,start} /usr/local/lib/l420-lid26/
+enable lid/l420-lid26.service
 if [[ ! -d gpu ]];then exit 0;fi
 # Load the ABI-matched RFCOMM module after Bluetooth core and before BlueZ.
 install -d -m755 /usr/local/lib/l420-rfcomm "$units/bluetooth.service.d"
@@ -32,11 +40,6 @@ install -m644 radio/rfcomm.ko /usr/local/lib/l420-rfcomm/
 (cd /usr/local/lib/l420-rfcomm && sha256sum rfcomm.ko >modules.sha)
 install -m644 radio/bt/l420-rfcomm.service "$units/"
 install -m644 radio/bt/71-l420-rfcomm.conf "$units/bluetooth.service.d/"
-dpkg -i packages/*.deb >/run/l420-components.log 2>&1 || { tail -30 /run/l420-components.log;exit 1; }
-test -z "$(dpkg --audit)"
-rm -rf /usr/lib/l420/packages
-rm -f /run/l420-components.log
-printf 'Package: firefox firefox-l10n-zh-cn\nPin: release o=Ubuntu\nPin-Priority: -1\n' >/etc/apt/preferences.d/22-l420-firefox
 chmod -R a+rX,go-w gpu/pan
 manifest gpu/pan checked
 (cd gpu/mod;sha256sum *.ko >../modules.sha256)
@@ -47,6 +50,15 @@ install -m644 browser/*.py /usr/local/lib/klvv-ff22/
 install -m644 browser/*.desktop /usr/local/share/applications/
 install -m644 browser/*.service "$units/"
 enable browser/klvv-ff22.socket sockets
+# Only the local graphics edition has the launcher. Keep personal settings out.
+test -x /usr/lib/firefox/firefox-bin
+test -s /usr/local/share/applications/klvv-firefox.desktop
+defaults=/usr/share/glib-2.0/schemas/99_l420.gschema.override
+cat board/firefox.gschema.override > "$defaults.tmp"
+cat /run/media/desktop/l420.gschema.override >> "$defaults.tmp"
+mv -f "$defaults.tmp" "$defaults"
+glib-compile-schemas --strict /usr/share/glib-2.0/schemas
+install -Dm644 board/80-l420-pulse-path.conf "$units/l420-sound21.path.d/80-l420-pulse-path.conf"
 install -m644 sound/*conf /etc/wireplumber/wireplumber.conf.d/
 (cd sound; sha256sum *.ko >SHA256SUMS)
 manifest sound checked

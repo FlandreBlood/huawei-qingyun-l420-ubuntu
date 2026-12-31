@@ -1,18 +1,14 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Finish a verified v0.3.1 full install interrupted at the driver tar step."""
+"""Regression fixture for a retired 0.3.1 recovery path. Never deployed."""
+if __name__ == "__main__":
+    raise SystemExit("Retired recovery fixture. See docs/resume.md.")
+
 import os
 from pathlib import Path
 import stat
-import subprocess
-import sys
 import uuid
 
-# The two patched modules live in the initramfs. Only the signed-off USB
-# manifest supplies probe.py and ufs_profile.py.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install as ctx
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import full
 import ufs_profile as u
 from ufs_profile import require
@@ -120,11 +116,3 @@ def main():
                 "staged root or AC mismatch")
         promote(ctx.DEST)
     full.finish(ctx, dev, profile, bootid, rootid, blocks)
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, ValueError, subprocess.CalledProcessError, EOFError, KeyboardInterrupt) as exc:
-        print("STOP:", exc)
-        sys.exit(1)

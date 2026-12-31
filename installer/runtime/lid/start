@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+cd "$(dirname "$0")"
+sha256sum --quiet -c modules.sha
+test "$(uname -r)" = 6.18.68-l420-rc21
+test "$(cat /sys/class/dmi/id/product_name)" = "HUAWEI QingYun L420 KLVV-W5821D"
+test -d /sys/module/l420_gpio24
+test -d /sys/module/l420_hid
+p=/sys/class/backlight/l420_panel
+bl_id(){ sha256sum /sys/module/l420_bl/notes/.note.gnu.build-id |cut -d' ' -f1; }
+before=$(cat "$p/brightness")
+test "$(cat "$p/max_brightness")" = 760
+restore(){
+ if [[ -d /sys/module/kl26_lid ]];then rmmod kl26_lid;fi
+ if [[ -d /sys/module/l420_bl ]] && [[ $(bl_id) = $(cat l420_bl.id) ]];then rmmod l420_bl;fi
+ if [[ ! -d /sys/module/l420_bl ]];then insmod "$PWD/original.ko";fi
+ echo "$before" > "$p/brightness"
+}
+if [[ $* == restore ]];then restore;exit;fi
+if [[ $(bl_id) = $(cat original.id) ]];then
+ test "$(cat /sys/module/l420_bl/refcnt)" = 0
+ trap restore EXIT
+ rmmod l420_bl
+ insmod "$PWD/l420_bl.ko"
+ test -r "$p/brightness"
+ echo "$before" > "$p/brightness"
+fi
+test "$(bl_id)" = "$(cat l420_bl.id)"
+if [[ ! -d /sys/module/kl26_lid ]];then insmod "$PWD/kl26_lid.ko";fi
+sleep .5
+test -f /sys/module/kl26_lid/parameters/last
+if grep -qx 0 /sys/module/kl26_lid/parameters/last;then
+ echo "$before" > "$p/brightness"
+ test "$(cat "$p/actual_brightness")" = "$before"
+fi
+trap - EXIT

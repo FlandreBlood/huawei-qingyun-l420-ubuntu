@@ -53,3 +53,9 @@ __pycache__/
 !/installer/input.env
 !/installer/fcitx5.conf
 *.sq
+/prebuilt/
+!/installer/desktop/80-l420-lid.conf
+!/installer/runtime/board/80-l420-pulse-path.conf
+!/installer/desktop/80-l420-sleep.conf
+!/installer/runtime/board/80-l420-wifi-stop.conf
+!/installer/desktop/mpv.conf

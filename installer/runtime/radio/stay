@@ -4,7 +4,9 @@ test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
 ac=$(cat /sys/class/power_supply/AC/online)
 cap=$(cat /sys/class/power_supply/BAT0/capacity)
 echo "AC=$ac battery=$cap%"
-[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" -ge 40 ) ]]
+# Bring-up thresholds used to block everyday boots below 40%.
+# Retain the board's critical-battery boundary (UPower 5%) and AC override.
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" =~ ^([6-9]|[1-9][0-9]|100)$ ) ]]
 for m in kl_tcu_cycle l420_combo l420_rom l420_window l420_bar l420_caps l420_cfg l420_train l420_dbi l420_tcuid l420_fabric l420_ep l420_por l420_tune l420_xw l420_stage l420_chain l420_apb l420_supply l420_refclk plat_1105 wifi_1105;do test ! -e /sys/module/$m;done
 for d in efc00000.pcie_kport_rc hi110x f8500000.smmuv3_hsdt1;do test ! -e /sys/bus/platform/devices/$d/driver;done
 grep -qx N /sys/module/l420_rc1_clocks/parameters/allow

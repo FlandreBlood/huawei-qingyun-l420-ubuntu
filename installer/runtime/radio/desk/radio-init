@@ -4,7 +4,9 @@ test "$(findmnt -n -o FSTYPE -T .)" = tmpfs
 ac=$(cat /sys/class/power_supply/AC/online)
 cap=$(cat /sys/class/power_supply/BAT0/capacity)
 echo "AC=$ac battery=$cap%"
-[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" -ge 40 ) ]]
+# Bring-up thresholds used to block everyday boots below 40%.
+# Retain the board's critical-battery boundary (UPower 5%) and AC override.
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" =~ ^([6-9]|[1-9][0-9]|100)$ ) ]]
 sha256sum --quiet -c kl-identity
 test -d /sys/class/bluetooth/hci0
 test -d /sys/module/kl_tcu_cycle

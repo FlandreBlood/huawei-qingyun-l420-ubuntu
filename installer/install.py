@@ -164,6 +164,22 @@ fi
 """
 
 
+def coldplug_policy(dest):
+    # Both installation modes and interrupted full installs use the same rc21 kernel.
+    rules = dest / "etc/modprobe.d"
+    require(not (dest / "etc").is_symlink() and not rules.is_symlink(),
+            "unexpected modprobe configuration path")
+    rules.mkdir(mode=0o755, parents=True, exist_ok=True)
+    path = rules / "l420-coresight.conf"
+    data = ('# L420 (Kirin 9006C), rc21. Legacy /amba/replicator@0 can Oops in\n'
+            '# replicator_runtime_suspend during coldplug. Do not autoload this trace link.\n'
+            'blacklist coresight_replicator\n')
+    with path.open("x", encoding="ascii") as f:
+        f.write(data)
+    path.chmod(0o644)
+    require(path.read_text(encoding="ascii") == data, "CoreSight policy verification")
+
+
 def unpack(dest, direct):
     # The vendor 5.4 installer kernel lacks openat2. Use the static applet
     # already bundled in the verified base, only on these verified archives.
@@ -174,6 +190,7 @@ def unpack(dest, direct):
             "missing driver payload")
     if direct:
         require((dest / "usr/lib/l420/setup").is_file(), "missing hardware setup")
+    coldplug_policy(dest)
 
 
 def preflight(direct):

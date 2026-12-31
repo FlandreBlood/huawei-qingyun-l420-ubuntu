@@ -44,8 +44,14 @@ def note(path, out):
     out.write_bytes(note)
 
 
-for name in ("radio", "ether", "board") + (("gpu", "fp", "sound", "browser") if extra else ()):
-    shutil.copytree(here/"runtime"/name, rt/name)
+# Copy only reviewed files, even when run in a developer checkout.
+groups = ("radio", "ether", "board", "lid") + (("gpu", "fp", "sound", "browser") if extra else ())
+for name in (here/"runtime.files").read_text().splitlines():
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("invalid template path")
+    if path.parts[0] in groups:
+        take(here/"runtime"/path, rt/path)
 take(here/"setup", rt/"setup")
 take(Path("root/usr/bin/busybox"), dest/"opt/l420-ram/busybox")
 assets("oem", """vendor/firmware/hi1105/pilot/bfgx_cfg
@@ -59,13 +65,21 @@ for group, names in (
     for name in names.split():
         take(mod(name), rt/group/(name+".ko"))
 note(rt/"radio/desk/kl_peer.ko", rt/"radio/desk/peer.id")
+# Match both new modules and the fallback to this exact driver kit.
+for name in ("kl26_lid.ko", "l420_bl.ko"):
+    take(Path("transfer")/name, rt/"lid"/name)
+take(mod("l420_bl"), rt/"lid/original.ko")
+for name in ("l420_bl", "original"):
+    identity = rt/"lid"/(name+".id")
+    note(rt/"lid"/(name+".ko"), identity)
+    identity.write_text(hashlib.sha256(identity.read_bytes()).hexdigest()+"\n")
 if not extra:
-    print("Network edition: Ethernet and Hi1105, without local components")
+    print("Public: Ethernet, Hi1105, lid, Firefox and mpv (software rendering)")
     sys.exit(0)
 for line in (here/"components.lock").read_text().splitlines():
     digest, name = line.split()
     path = Path(name)
-    if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("fp","sound","gpu","packages","radio"):
+    if path.is_absolute() or ".." in path.parts or path.parts[0] not in ("fp","sound","gpu","radio"):
         raise ValueError("bad component path")
     target = rt/path
     take(Path(extra)/path, target)
@@ -93,6 +107,10 @@ assets("oem", """vendor/etc/native_packages.xml vendor/bin/teecd vendor/bin/hw/v
 for name in ("Open_Source_Software_Notice.txt audio_vqe_voice_2_channels.bin audio_vqe_voice_6_channels.bin "
              "config.xml hwaudioservice rsi_config.bin sur_config.bin sws_config.xml tws_config.bin uiconfig.xml").split():
     assets("oem","usr/share/hw-audio/"+name)
+# KLVV has two TFA9874 amplifiers. The OEM service exits at startup without these.
+assets("oem", """odm/etc/audio/nxp/TAURUS_user_defined_scene.xml
+    odm/etc/audio/nxp/TAURUS_tfa9874_tfa9874_smartpa_algo.xml
+    odm/etc/audio/nxp/tfa9874_tfa9874_configs.xml""")
 take(Path("oem/var/log/fp_kirin/fp_kr_config.ini"), rt/"fp/fp_kr_config.ini")
 assets("factory", """usr/lib/biometric-authentication/biometric-authenticationd
     usr/lib/biometric-authentication/drivers/gdxfp.so

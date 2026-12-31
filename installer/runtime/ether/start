@@ -22,7 +22,12 @@ test "$(cat /sys/module/kl_ufs_stage/parameters/faults)" = 0
 test "$(cat /sys/block/klstage/size)" = 994390016
 test "$(cat /etc/l420-root-id)" = L420-ROOT-@ROOT_UUID@
 test "$(findmnt -no SOURCE /)" = /dev/klstage
-test "$(cat /sys/class/power_supply/BAT0/capacity)" -ge 30 || grep -qx 1 /sys/class/power_supply/AC/online
+ac=$(cat /sys/class/power_supply/AC/online)
+cap=$(cat /sys/class/power_supply/BAT0/capacity)
+# Bring-up thresholds used to block everyday boots below 30%.
+# Retain the board's critical-battery boundary (UPower 5%) and AC override.
+[[ "$ac" = 1 || ( "$ac" = 0 && "$cap" =~ ^([6-9]|[1-9][0-9]|100)$ ) ]]
+bash prepare-fw
 peek(){ /opt/l420-ram/busybox devmem "$1" 32; }
 (( ( ( $(peek 0xfff01384) | $(peek 0xfff01388) ) & 1024 ) ==0 ))
 # Same isolated handoff and ID check used on this board.
